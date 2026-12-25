@@ -75,6 +75,8 @@ func nativeResultID(body []byte) string {
 				break
 			}
 			switch {
+			case len(ids) == 0 && (m.Type == "" || m.Type == "message") && agy.IsCommandSessionStatus(m.Role, m.Content):
+				continue
 			case m.Type == "function_call_output" || m.Type == "custom_tool_call_output" || m.Type == "tool_search_output":
 				ids = append(ids, m.CallID)
 			case m.Role == "tool":

@@ -143,6 +143,8 @@ func TestMCPFailedPreflightReleasesSlot(t *testing.T) {
 
 func TestMCPConcurrentAccountIsolation(t *testing.T) {
 	cfg, _ := setupMCPAndPromptAgents(t)
+	cfg.ACPMaxProcesses = 2
+	SetConfig(cfg)
 	cfg.MCPMaxConcurrent, cfg.MCPMaxConcurrentPerAccount = 2, 1
 	cfg.RequestTimeout = "15s"
 	opts := agyOptions{HasTools: true}

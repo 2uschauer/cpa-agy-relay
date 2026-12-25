@@ -469,6 +469,10 @@ func pluginConfigFields() []configField {
 			Description: "Track account quota with the installed CLI (agy 1.1.11 or later). Quota lookups use no model tokens.",
 		},
 		{
+			Name: "limits_management_only", Type: "boolean", Default: defaults.LimitsManagementOnly,
+			Description: "Allow only management and quota queries to refresh usage, one account at a time. Chat reads fresh cached values. Requires enforce_limits to be off.",
+		},
+		{
 			Name: "limits_refresh_interval", Type: "string", Default: defaults.LimitsRefreshInterval,
 			Description: "Cache interval for background quota checks and passive reads (minimum 10s). Explicit refreshes and quota.fetch bypass it.",
 		},
@@ -494,9 +498,25 @@ func pluginConfigFields() []configField {
 				"Use 15s or longer, or 0s to disable.",
 		},
 		{
+			Name: "acp_max_processes", Type: "integer", Default: defaults.ACPMaxProcesses,
+			Description: "Maximum simultaneous agy acp processes across account homes. A resident can handle multiple sessions. Must be positive.",
+		},
+		{
+			Name: "acp_recycle_after_sessions", Type: "integer", Default: defaults.ACPRecycleAfterSessions,
+			Description: "Drain and replace a resident after this many successful session opens or restores. Active tool chains finish first. Zero disables periodic recycling.",
+		},
+		{
+			Name: "acp_idle_timeout", Type: "string", Default: defaults.ACPIdleTimeout,
+			Description: "Close an idle ACP resident after this positive duration. Pending client tools keep it busy.",
+		},
+		{
+			Name: "acp_process_wait_timeout", Type: "string", Default: defaults.ACPProcessWaitTimeout,
+			Description: "Maximum wait for an ACP process slot when all residents are in use. A timeout returns a request-scoped 503.",
+		},
+		{
 			Name: "acp_tool_transport", Type: "enum", Default: defaults.ACPToolTransport,
 			EnumValues:  []string{"mcp", "prompt"},
-			Description: "mcp keeps calls native. Large catalogs move descriptions or full schemas to context. prompt uses isolated text-based client calls.",
+			Description: "mcp registers session-scoped HTTP tools on the account resident (tested with agy 1.5.31). prompt uses text-based client calls.",
 		},
 		{
 			Name: "mcp_batch", Type: "boolean", Default: defaults.MCPBatch,

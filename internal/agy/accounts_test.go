@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -95,7 +96,7 @@ func TestExecutorRequestDecodesAuthMetadata(t *testing.T) {
 func TestLimitsCachedPerAccount(t *testing.T) {
 	var homes []string
 	prev := fetchLimitsFunc
-	fetchLimitsFunc = func(cfg Config) (Limits, error) {
+	fetchLimitsFunc = func(_ context.Context, cfg Config) (Limits, error) {
 		homes = append(homes, cfg.AccountHome)
 		return fixtureLimits(t), nil
 	}

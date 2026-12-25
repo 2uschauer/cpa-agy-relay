@@ -23,6 +23,7 @@ const (
 type mcpTurnUsage struct {
 	live             *acpSink
 	path             string
+	prefix           string
 	reader           string // local page reads do not cause client handoffs
 	before           int
 	handoffs         int
@@ -34,8 +35,8 @@ type mcpTurnUsage struct {
 	unknownReasoning bool
 }
 
-func startMCPUsage(home, sid string, resumed bool) mcpTurnUsage {
-	u := mcpTurnUsage{before: -1}
+func startMCPUsage(home, sid, prefix string, resumed bool) mcpTurnUsage {
+	u := mcpTurnUsage{before: -1, prefix: prefix}
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
@@ -109,7 +110,7 @@ func (u *mcpTurnUsage) snapshot() (mcpUsageSnapshot, bool) {
 		s.usage.CacheReadTokens += row.Cache
 		s.usage.OutputTokens += row.Output
 		for _, call := range row.Calls {
-			if strings.HasPrefix(call.Name, "mcp_ide-tools_") && call.Name != "mcp_ide-tools_"+u.reader {
+			if u.prefix != "" && strings.HasPrefix(call.Name, u.prefix) && call.Name != u.prefix+u.reader {
 				s.calls++
 			}
 		}

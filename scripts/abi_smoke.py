@@ -99,6 +99,8 @@ for line in sys.stdin:
         load_only = (pathlib.Path(__file__).parent / "load-only").exists()
         capabilities = dict(loadSession=True) if load_only else dict(sessionCapabilities=dict(resume={}))
         version = "1.5.16" if (pathlib.Path.home() / "old-version").exists() else "1.5.23"
+        capabilities["mcpCapabilities"] = dict(http=True)
+        capabilities.setdefault("sessionCapabilities", {})["close"] = dict()
         result = dict(protocolVersion=1, agentInfo=dict(version=version), agentCapabilities=capabilities)
     elif method == "session/new":
         hold = pathlib.Path(__file__).parent / "hold"
@@ -224,6 +226,10 @@ def main() -> int:
         assert fields["request_timeout"]["Default"] == "30m"
         assert fields["mcp_batch"]["Default"] is False
         assert fields["mcp_result_timeout"]["Default"] == "5m"
+        assert fields["acp_max_processes"]["Default"] == 1
+        assert fields["acp_recycle_after_sessions"]["Default"] == 64
+        assert fields["acp_idle_timeout"]["Default"] == "5m"
+        assert fields["acp_process_wait_timeout"]["Default"] == "5s"
         assert fields["mcp_max_concurrent"]["Default"] == 4
         assert fields["mcp_max_concurrent_per_account"]["Default"] == 0
         assert fields["acp_tool_transport"]["Default"] == "mcp"

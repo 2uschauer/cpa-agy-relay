@@ -35,7 +35,22 @@ class Model(BaseHTTPRequestHandler):
         parts = [{"text": "OK"}]
         usage = dict(promptTokenCount=150, cachedContentTokenCount=50, candidatesTokenCount=10, thoughtsTokenCount=2, totalTokenCount=162)
         history = json.dumps(request.get("contents", []))
-        if "follow-up fixture" in history:
+        matches = re.findall(r"RESIDENT_([ABCDP])", history)
+        if matches:
+            tag = matches[-1]
+            results = re.findall(r"RESULT_([ABCD])", history)
+            if set(matches) != {tag} or any(x != tag for x in results):
+                parts = [{"text": "wrong session history"}]
+            elif tag == "P":
+                parts = [{"text": "tools leaked" if names else "plain answer"}]
+            elif len(names) != 1 or not names[0].endswith("_" + tag + "_lookup"):
+                parts = [{"text": "wrong tool catalog"}]
+            elif results:
+                parts = [{"text": "answer " + tag}]
+            else:
+                parts = [{"functionCall": {"name": names[0], "args": {"toolSummary": "Check isolated tool"}},
+                          "thoughtSignature": "dGVzdA=="}]
+        elif "follow-up fixture" in history:
             refs = re.findall(r"result_id=(res_[a-f0-9]+)", history)
             if not self.server.guard_checked:
                 # The restored session must still deny server-side reads.
@@ -44,8 +59,8 @@ class Model(BaseHTTPRequestHandler):
                 parts = [{"functionCall": {"name": "read_file", "args": args}, "thoughtSignature": "dGVzdA=="}]
             elif "denied by pre-tool hook" not in history or "SERVER_FIXTURE_CONTENT" in history:
                 parts = [{"text": "test file read" if "SERVER_FIXTURE_CONTENT" in history else "no hook decision"}]
-            elif len(set(refs)) > 1 and not self.server.page_sent:
-                self.server.page_sent = True
+            elif len(set(refs)) > 1 and not self.server.follow_page_sent:
+                self.server.follow_page_sent = True
                 reader = next(f["name"] for g in tools for f in g.get("functionDeclarations", [])
                               if f["name"].endswith("_relay_read_result"))
                 args = {"result_id": refs[-1], "offset": 65000, "limit": 100, "toolSummary": "Read reissued page"}
@@ -79,11 +94,12 @@ class Model(BaseHTTPRequestHandler):
 
 def main():
     home = os.environ["HOME"]
-    if pathlib.Path(__file__) != pathlib.Path(home) / "agy" or sys.argv[1:2] != ["acp"]:
+    if not pathlib.Path(__file__).samefile(pathlib.Path(home) / "agy") or sys.argv[1:2] != ["acp"]:
         raise SystemExit("only run from the isolated MCP probes")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     server.batch_sent = False
     server.page_sent = False
+    server.follow_page_sent = False
     server.guard_checked = False
     server.fixture = pathlib.Path(home) / "fixture.txt"
     server.fixture.write_text("SERVER_FIXTURE_CONTENT")
@@ -95,6 +111,8 @@ def main():
                DBUS_SESSION_BUS_ADDRESS="/dev/null", LANG="en_US.UTF-8")
     proc = subprocess.Popen([os.environ["AGY_MCP_PROBE_BIN"], *sys.argv[1:], "--disable-telemetry"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, bufsize=0)
+    with (pathlib.Path(home) / "pids").open("a") as log:
+        print(proc.pid, file=log)
     # Authenticate only the probe CLI, before forwarding its initialize reply.
     proc.stdin.write(sys.stdin.buffer.readline())
     hello = proc.stdout.readline()

@@ -6,6 +6,8 @@
 
 **开始前**，请在运行 CPA 的机器或容器中单独安装 Google 官方的 Antigravity CLI（`agy`），并使用支持动态库插件的 CPA v8。账号页支持从 agy 1.1.11 起查询额度。以下账号登录步骤适用于 Linux 和 macOS。如果 CPA 运行在 Windows 上，请参阅[手动添加账号](docs/reference.zh-CN.md#手动添加账号)。[Google 官方 CLI 安装入口](https://antigravity.google/product/antigravity-cli)
 
+默认每个插件实例最多启动 **1 个 `agy acp` 推理进程**。同账号的普通问答和工具会话可以并发复用它。多账号默认等当前账号空闲后切换。每个进程累计新建或恢复 64 次会话后，会等已接收的请求完成再退出。原生工具已用 `agy` 1.5.31 验证。内存较小的主机可设置 `limits_management_only: true`，保留管理页查额度的功能，避免聊天请求另启额度进程。[进程上限、空闲回收与账号切换](docs/reference.zh-CN.md#推理进程的生命周期)
+
 ## 1. 在 CPA 安装 AgyRelay
 
 **首次上架需要官方商店合并收录 PR。** 如果商店里搜不到 AgyRelay，可先在项目 Releases 下载与你的平台匹配的安装包，有关手动安装的步骤见下方。图中演示的是已配置 AgyRelay 测试源的 CPA 商店。已经能在「已安装」里看到 AgyRelay 的用户可直接跳到第 2 步。[官方插件目录](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/blob/main/registry.json) · [项目 Releases](https://github.com/longafterx/cpa-agy-relay/releases)

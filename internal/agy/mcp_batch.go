@@ -83,6 +83,37 @@ func validMCPArguments(t mcpTool, raw json.RawMessage) bool {
 	return err == nil && schema.Validate(obj) == nil
 }
 
+// IsCommandSessionStatus recognizes the developer status item Codex can add
+// after a tool result. Only the routing scan looks past it. Replay retains
+// the item, including its role, original position and full text.
+func IsCommandSessionStatus(role string, raw json.RawMessage) bool {
+	if role != "developer" || !bytes.Contains(raw, []byte("command_sessions")) {
+		return false
+	}
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		var parts []struct{ Type, Text string }
+		if json.Unmarshal(raw, &parts) != nil || len(parts) != 1 || parts[0].Type != "input_text" {
+			return false
+		}
+		text = parts[0].Text
+	}
+	inner, ok := strings.CutPrefix(strings.TrimSpace(text), "<command_sessions>")
+	if !ok {
+		return false
+	}
+	inner, ok = strings.CutSuffix(inner, "</command_sessions>")
+	return ok && strings.TrimSpace(inner) != "" && !strings.ContainsAny(inner, "<>")
+}
+
+func mcpResultEnd(messages []chatMessage) int {
+	end := len(messages)
+	for end > 0 && IsCommandSessionStatus(messages[end-1].Role, messages[end-1].Content) {
+		end--
+	}
+	return end
+}
+
 // Trailing tool outputs belong to one outstanding MCP invocation. Completed
 // tool calls in older conversation history never influence routing.
 func mcpContinuation(msgs []chatMessage) ([]chatMessage, error) {

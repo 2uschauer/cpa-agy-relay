@@ -4,8 +4,6 @@ package agy
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -13,22 +11,7 @@ import (
 // Opt-in capability probe. Run only with a local CLI and the mock model in
 // testdata. The observation window here must never be added to the relay.
 func TestMCPBatchDelivery(t *testing.T) {
-	bin := os.Getenv("AGY_MCP_PROBE_BIN")
-	if !filepath.IsAbs(bin) || !isExecutableFile(bin) {
-		t.Fatal("set AGY_MCP_PROBE_BIN to the absolute path of a local agy executable")
-	}
-	cfg := DefaultConfig()
-	cfg.ACPToolTransport = "mcp"
-	cfg.AccountHome = t.TempDir()
-	cfg.BinaryPath = filepath.Join(cfg.AccountHome, "agy")
-	wrapper, err := os.ReadFile("testdata/mcp_probe.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfg.BinaryPath, wrapper, 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { mcpTurns.cancelExcept(nil) })
+	cfg := setupMCPProbe(t)
 	opts := agyOptions{HasTools: true}
 	input := []responseObject{{"role": "user", "content": "lookup"}}
 	tools := json.RawMessage(`[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"step":{"type":"integer"}}}}]`)

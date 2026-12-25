@@ -128,13 +128,15 @@ func (m acpModelSet) has(id string) bool {
 }
 
 type acpClient struct {
-	key     string
-	home    string
-	busy    atomic.Int64
-	cmd     *exec.Cmd
-	in      io.WriteCloser
-	writeCh chan acpWriteReq
-	next    atomic.Int64
+	key      string
+	home     string
+	resident *acpResident
+	exited   chan struct{}
+	stopOnce sync.Once
+	cmd      *exec.Cmd
+	in       io.WriteCloser
+	writeCh  chan acpWriteReq
+	next     atomic.Int64
 
 	mu       sync.Mutex
 	pending  map[int64]chan acpReply
@@ -146,7 +148,12 @@ type acpClient struct {
 	promptCaps        acpPromptCapabilities
 	supportsTurnUsage bool
 	resumeMethod      string
-	mcp               *mcpBridge
+	bridges           map[string]*mcpBridge
+	hub               *mcpHub
+	gateToken         string
+	httpMCP           bool
+	pollOnce          sync.Once
+	pollFailed        bool
 	guardDir          string
 	dead              chan struct{}
 	deadOnce          sync.Once
@@ -212,8 +219,10 @@ func (c *acpClient) alive() bool {
 
 func (c *acpClient) shutdown(reason error) {
 	c.markDead(reason)
-	_ = c.in.Close()
-	process.KillTree(c.cmd)
+	c.stopOnce.Do(func() {
+		_ = c.in.Close()
+		process.KillTree(c.cmd)
+	})
 }
 
 func (c *acpClient) markDead(reason error) {
@@ -257,13 +266,12 @@ func (c *acpClient) readLoop(out io.Reader) {
 		if r := recover(); r != nil {
 			log.Printf("cpa-agy-relay: acp reader panic: %v", r)
 		}
-		c.markDead(errors.New("agy acp exited"))
-		// agy spawns a language-server child in its process group; reap the whole group.
-		process.KillTree(c.cmd)
+		c.shutdown(errors.New("agy acp exited"))
 		_ = c.cmd.Wait()
 		if c.guardDir != "" {
 			_ = os.RemoveAll(c.guardDir)
 		}
+		c.reaped()
 	}()
 	scan := bufio.NewScanner(out)
 	scan.Buffer(make([]byte, 64*1024), 16*1024*1024)
@@ -365,9 +373,6 @@ func (c *acpClient) answerAgentRequest(msg acpMessage) {
 }
 
 func (c *acpClient) allowOption(params json.RawMessage) string {
-	if c.mcp == nil {
-		return ""
-	}
 	var p struct {
 		SessionID string `json:"sessionId"`
 		ToolCall  struct {
@@ -384,13 +389,18 @@ func (c *acpClient) allowOption(params json.RawMessage) string {
 	}
 	c.mu.Lock()
 	seeding := c.seeding[p.SessionID]
+	bridge := c.bridges[p.SessionID]
 	c.mu.Unlock()
-	if seeding {
+	if seeding || bridge == nil {
 		return ""
 	}
+	// A display title cannot override a structured name.
+	if p.ToolCall.Name != "" && p.ToolCall.ToolName != "" && p.ToolCall.Name != p.ToolCall.ToolName {
+		return ""
+	}
+	name := nonEmpty(p.ToolCall.Name, nonEmpty(p.ToolCall.ToolName, p.ToolCall.Title))
 	for _, o := range p.Options {
-		if o.Kind == "allow_once" && o.OptionID != "" &&
-			c.mcp.approve(p.ToolCall.ID, p.ToolCall.Title, p.ToolCall.Name, p.ToolCall.ToolName) {
+		if o.Kind == "allow_once" && o.OptionID != "" && bridge.approve(p.ToolCall.ID, name) {
 			return o.OptionID
 		}
 	}
@@ -432,6 +442,9 @@ func (c *acpClient) writeWithTimeout(ctx context.Context, v any, timeout time.Du
 		return err
 	}
 
+	// The writer now owns this whole frame. Let it finish even if this
+	// session is cancelled. Only a broken pipe or stalled writer is fatal
+	// for every other session on the same stream.
 	select {
 	case err := <-req.done:
 		if err != nil {
@@ -440,10 +453,6 @@ func (c *acpClient) writeWithTimeout(ctx context.Context, v any, timeout time.Du
 		return err
 	case <-c.dead:
 		return c.deadErr
-	case <-ctx.Done():
-		// A partially written JSON-RPC line corrupts framing, so retire the resident.
-		c.shutdown(ctx.Err())
-		return ctx.Err()
 	case <-timer.C:
 		err := errors.New("writing to agy acp timed out")
 		c.shutdown(err)
@@ -477,6 +486,7 @@ func (c *acpClient) beginCall(ctx context.Context, method string, params any) (i
 	}
 	if method == "session/prompt" {
 		if err := c.checkGuard(); err != nil {
+			retireResident(c)
 			return 0, nil, err
 		}
 	}
@@ -584,12 +594,19 @@ func (c *acpClient) newSession(ctx context.Context, cwd string) (acpSessionInfo,
 
 // No output sink is registered during session/load, so replayed history is never streamed as a new reply.
 func (c *acpClient) openSession(ctx context.Context, cwd, id string) (acpSessionInfo, error) {
+	return c.openWithTools(ctx, cwd, id, nil)
+}
+
+func (c *acpClient) openWithTools(ctx context.Context, cwd, id string, b *mcpBridge) (acpSessionInfo, error) {
 	var info acpSessionInfo
 	if c.guardDir != "" {
 		cwd = c.guardDir
 	}
 	method := "session/new"
 	params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
+	if b != nil {
+		params["mcpServers"] = []any{b.serverConfig()}
+	}
 	if id != "" {
 		method = c.resumeMethod
 		if method == "" {
@@ -601,22 +618,35 @@ func (c *acpClient) openSession(ctx context.Context, cwd, id string) (acpSession
 	defer cancel()
 	raw, err := c.call(sctx, method, params)
 	if err != nil {
+		// A reply lost after dispatch can leave an unknown session behind.
+		// Drain the resident without terminating any active sibling.
+		if sctx.Err() != nil {
+			retireResident(c)
+		}
 		if id != "" && sessionGone(err) {
 			return info, NewError(CodeRequestScoped, "agy could not find this session. Omit the conversation ID and resend the history.", http.StatusConflict)
 		}
 		return info, err
 	}
 	if err := json.Unmarshal(raw, &info); err != nil {
+		retireResident(c)
 		return info, err
 	}
 	if id != "" {
 		if info.SessionID != "" && info.SessionID != id {
+			retireResident(c)
 			return info, NewError("invalid_upstream_response", "agy restored a different session ID", http.StatusBadGateway)
 		}
 		info.SessionID = id // load and resume identify the session in the request
 	}
 	if info.SessionID == "" {
+		retireResident(c)
 		return info, NewError("invalid_upstream_response", "agy acp returned no session ID", http.StatusBadGateway)
+	}
+	c.resident.sessionOpened()
+	if b == nil && c.hub != nil {
+		// A text or discovery session can be the first to initialize AGY.
+		c.modelPollFailed()
 	}
 	if set := info.modelSet(); len(set.Bases)+len(set.Variants) > 0 {
 		c.mu.Lock()
@@ -633,7 +663,11 @@ func (c *acpClient) closeSession(sessionID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), acpCloseTimeout)
 	defer cancel()
-	_, _ = c.call(ctx, "session/close", map[string]any{"sessionId": sessionID})
+	if _, err := c.call(ctx, "session/close", map[string]any{"sessionId": sessionID}); err != nil && c.alive() {
+		// AGY did not confirm cleanup. Let the other sessions complete,
+		// but never accumulate unknown sessions on a reusable process.
+		retireResident(c)
+	}
 }
 
 // listModels returns the account's ACP model set, opening a throwaway session when the cache is stale.
@@ -822,11 +856,13 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 	var err error
 	if reuse != nil {
 		c, sessionID, info = reuse.client, reuse.sessionID, reuse.info
+		if !borrowACP(c) {
+			return agyResult{}, nil, errors.New("reused session not found on an active resident"), true
+		}
 	} else if c, err = acquireACP(ctx, cfg); err != nil {
 		return agyResult{}, nil, err, isModelDiscoveryError(err)
 	}
-	c.busy.Add(1)
-	defer c.busy.Add(-1)
+	defer releaseACP(c)
 	if reuse != nil && !c.alive() {
 		return agyResult{}, nil, errors.New("resident agy of the reused session exited"), true
 	}
@@ -913,6 +949,9 @@ func runACPTurn(ctx context.Context, c *acpClient, sessionID string, sink *acpSi
 		done <- acpPromptOutcome{raw: raw, err: err}
 	}()
 
+	c.mu.Lock()
+	native := c.bridges[sessionID] != nil
+	c.mu.Unlock()
 	var text strings.Builder
 	cancelTurn := func() {
 		c.notify("session/cancel", map[string]any{"sessionId": sessionID})
@@ -964,7 +1003,7 @@ func runACPTurn(ctx context.Context, c *acpClient, sessionID string, sink *acpSi
 				return agyResult{}, NewError("agy_refusal", "Antigravity refused the request", http.StatusBadRequest), false
 			}
 			counts := res.Usage.usage()
-			if c.mcp != nil && !res.Usage.validCounts(counts) {
+			if native && !res.Usage.validCounts(counts) {
 				counts = agyUsage{} // Fall back to the last valid update or transcript.
 			}
 			return agyResult{
@@ -973,7 +1012,7 @@ func runACPTurn(ctx context.Context, c *acpClient, sessionID string, sink *acpSi
 				incomplete:       res.StopReason == "max_tokens",
 				Response:         text.String(),
 				Usage:            counts,
-				unknownReasoning: c.mcp != nil && res.Usage.ThoughtTokens == nil,
+				unknownReasoning: native && res.Usage.ThoughtTokens == nil,
 			}, nil, false
 		case <-ctx.Done():
 			cancelTurn()

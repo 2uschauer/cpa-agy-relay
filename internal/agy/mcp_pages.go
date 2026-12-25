@@ -136,7 +136,7 @@ func (p *mcpPages) prepare(content []map[string]any, reader string) ([]map[strin
 	header := fmt.Sprintf("Client result preview (%d UTF-8 bytes). ", len(text))
 	if id != "" {
 		stats.paged = 1
-		header += fmt.Sprintf("Read missing bytes with ide-tools/%s using result_id=%s and offset=%d. Follow next_offset for more. Do not rerun the client tool or read a file.", reader, id, head)
+		header += fmt.Sprintf("Read missing bytes with %s using result_id=%s and offset=%d. Follow next_offset for more. Do not rerun the client tool or read a file.", reader, id, head)
 	} else {
 		stats.truncated = 1
 		header += "Middle truncated and unavailable. Request narrower output from the client if needed. Do not retry the original action."

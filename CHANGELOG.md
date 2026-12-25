@@ -4,6 +4,11 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Share an ACP resident across text, model discovery and native tool sessions for one account home. Set `acp_max_processes` (default `1`), `acp_idle_timeout` (`5m`) and `acp_process_wait_timeout` (`5s`) independently of MCP concurrency.
+- Retire a resident after 64 successful session opens or restores by default to release retained CLI resources. Pending calls finish first. Set `acp_recycle_after_sessions` to `0` to disable this threshold.
+- Scope HTTP MCP catalogs, approvals and cancellation to the active session. Native mode now requires HTTP MCP and session closure support, tested with agy 1.5.31.
+- Add `limits_management_only` for memory-constrained hosts. Chat uses cached quota only. Management refreshes run one CLI at a time across accounts.
+- Preserve pending call ownership when Codex appends a `<command_sessions>` status after tool results.
 - Established AgyRelay as the independent `cpa-agy-relay` CPA plugin with the `agy-relay/` model prefix, ACP inference, segmented long prompts and an optional embedded MCP client-tool relay.
 - Removed the print execution backend and the `mode` setting. Use `request_timeout` for ACP requests and `split` or `error` for `max_prompt_action`.
 - Quota tracking uses `agy usage --json` on agy 1.5.22 and later. Versions 1.1.11 through 1.5.21 use the built-in `-p /usage` quota command. Chat requests always use ACP.

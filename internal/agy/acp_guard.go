@@ -9,19 +9,27 @@ import (
 	"runtime"
 )
 
-// ACP can run built-ins without requesting approval. Only the native process
-// has an allowlist. No prompt content is interpolated into a hook command.
+// ACP can run built-ins without requesting approval. Only active native sessions
+// have an allowlist. No prompt content is interpolated into a hook command.
 func toolGuard(native bool) []byte {
 	command := `printf '%s' '{"decision":"deny","reason":"Only the client can execute tools."}'`
 	if native {
-		command = "nc gate"
+		command = "agy-relay-guard gate"
 	} else if runtime.GOOS == "windows" {
-		command = "nc deny"
+		command = "agy-relay-guard deny"
 	}
 	hook := map[string]any{"type": "command", "command": command, "timeout": 10}
 	rules := []any{map[string]any{"matcher": "*", "hooks": []any{hook}}}
 	data, _ := json.Marshal(map[string]any{"relay-client-tools": map[string]any{"PreToolUse": rules}})
 	return data
+}
+
+func guardExecutable(dir string) string {
+	name := "agy-relay-guard"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return filepath.Join(dir, name)
 }
 
 func guardedWorkdir(native bool) (string, error) {
@@ -33,14 +41,10 @@ func guardedWorkdir(native bool) (string, error) {
 		err = os.WriteFile(filepath.Join(dir, ".agents", "hooks.json"), toolGuard(native), 0600)
 	}
 	if err == nil && (native || runtime.GOOS == "windows") {
-		name := "nc"
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
 		if len(relayBinary) == 0 {
-			err = errors.New("MCP relay is missing; build with make build")
+			err = errors.New("permission helper is missing; build with make build")
 		} else {
-			err = os.WriteFile(filepath.Join(dir, name), relayBinary, 0700)
+			err = os.WriteFile(guardExecutable(dir), relayBinary, 0700)
 		}
 	}
 	if err != nil {
@@ -54,14 +58,17 @@ func guardedWorkdir(native bool) (string, error) {
 // reuse. A missing guard must not silently turn into an unguarded request.
 func (c *acpClient) checkGuard() error {
 	dir := c.guardDir
-	if c.mcp != nil {
-		dir = c.mcp.dir
-	}
 	if dir == "" {
 		return errors.New("missing private ACP working directory")
 	}
+	if c.hub != nil || runtime.GOOS == "windows" {
+		info, err := os.Lstat(guardExecutable(dir))
+		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(relayBinary)) || (runtime.GOOS != "windows" && info.Mode().Perm()&0100 == 0) {
+			return errors.New("ACP tool isolation helper is unavailable")
+		}
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
-	if err != nil || !bytes.Equal(raw, toolGuard(c.mcp != nil)) {
+	if err != nil || !bytes.Equal(raw, toolGuard(c.hub != nil)) {
 		return errors.New("ACP tool isolation is unavailable")
 	}
 	return nil

@@ -1,74 +1,59 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"net"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/mcpgate"
 )
 
-func TestGateForwardsOnlyStepAndToolIdentity(t *testing.T) {
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	t.Setenv("CPA_AGY_RELAY_MCP_ADDR", listener.Addr().String())
-	t.Setenv("CPA_AGY_RELAY_MCP_TOKEN", "test-token")
-	reply := make(chan string, 1)
-	go func() {
-		var out bytes.Buffer
-		gate(strings.NewReader(`{"stepIdx":23,"cwd":"secret","toolCall":{"id":"a","name":"mcp_ide-tools_lookup","args":{"name":"secret"}}}`), &out)
-		reply <- out.String()
-	}()
-	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second))
-	conn, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(time.Second))
-	reader := bufio.NewReader(conn)
-	key, err := reader.ReadString('\n')
-	if err != nil || key != "test-token\n" {
-		t.Fatal("missing bridge authentication")
-	}
-	data, err := reader.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = fmt.Fprintln(conn, `{"result":{}}`)
-	var msg struct {
-		Method string
-		Params struct {
-			Step     int `json:"stepIdx"`
-			ToolCall struct{ ID, Name string }
-		}
-	}
-	if json.Unmarshal(data, &msg) != nil || msg.Method != "relay/gate" || msg.Params.Step != 23 || msg.Params.ToolCall.ID != "a" || msg.Params.ToolCall.Name != "mcp_ide-tools_lookup" || bytes.Contains(data, []byte("secret")) {
-		t.Fatalf("unexpected hook data: %s", data)
-	}
-	if got := <-reply; !strings.Contains(got, `"decision":"allow"`) {
-		t.Fatalf("approval: %s", got)
+const hookInput = `{"conversationId":"sid","stepIdx":23,"cwd":"secret","toolCall":{"id":"a","name":"mcp_test_lookup","args":{"name":"secret"}}}`
+
+func checkDecision(t *testing.T, input, want string) {
+	t.Helper()
+	var out bytes.Buffer
+	gate(strings.NewReader(input), &out)
+	var result struct{ Decision, Reason string }
+	if json.Unmarshal(out.Bytes(), &result) != nil || result.Decision != want || (want == "deny" && result.Reason == "") {
+		t.Fatalf("want %s, got %s", want, out.String())
 	}
 }
 
-func TestGateStillEnforcesPermissionsWithoutTelemetry(t *testing.T) {
-	t.Setenv("CPA_AGY_RELAY_MCP_ADDR", "")
-	for _, tc := range []struct{ input, decision string }{
-		{`{"stepIdx":1,"toolCall":{"id":"a","name":"mcp_ide-tools_lookup"}}`, "allow"},
-		{`{"stepIdx":2,"toolCall":{"id":"b","name":"read_file"}}`, "deny"},
-		{`{`, "deny"},
-	} {
-		var out bytes.Buffer
-		gate(strings.NewReader(tc.input), &out)
-		var result struct{ Decision, Reason string }
-		if json.Unmarshal(out.Bytes(), &result) != nil || result.Decision != tc.decision || (tc.decision == "deny" && !strings.Contains(result.Reason, "ide-tools")) {
-			t.Fatalf("%s: %s", tc.input, out.String())
+func TestGateForwardsOnlySessionStepAndToolIdentity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.RequestURI() != "/gate" || r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("unexpected guard request")
+			w.WriteHeader(http.StatusForbidden)
+			return
 		}
+		data, err := io.ReadAll(r.Body)
+		var hook mcpgate.Hook
+		if err != nil || json.Unmarshal(data, &hook) != nil || hook.ConversationID != "sid" || hook.Step != 23 || hook.ToolCall.ID != "a" || hook.ToolCall.Name != "mcp_test_lookup" || bytes.Contains(data, []byte("secret")) {
+			t.Errorf("unexpected guard data: %s", data)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	t.Setenv("CPA_AGY_RELAY_MCP_ADDR", server.Listener.Addr().String())
+	t.Setenv("CPA_AGY_RELAY_MCP_TOKEN", "test-token")
+	checkDecision(t, hookInput, "allow")
+	for _, input := range []string{"{", hookInput + "{}", hookInput + "!", hookInput + strings.Repeat(" ", 16<<20), strings.Replace(hookInput, "sid", "", 1), strings.Replace(hookInput, "23", "0", 1), strings.Replace(hookInput, "sid", strings.Repeat("a", 129), 1)} {
+		checkDecision(t, input, "deny")
+	}
+}
+
+func TestGateFailsClosed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer server.Close()
+	addr := server.Listener.Addr().String()
+	for _, cfg := range [][2]string{{"", "key"}, {addr, ""}, {addr, "key"}, {"127.0.0.1:99999", "key"}, {"localhost:80", "key"}, {"127.0.0.1:0", "key"}} {
+		t.Setenv("CPA_AGY_RELAY_MCP_ADDR", cfg[0])
+		t.Setenv("CPA_AGY_RELAY_MCP_TOKEN", cfg[1])
+		checkDecision(t, hookInput, "deny")
 	}
 }

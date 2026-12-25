@@ -70,14 +70,23 @@ func (r *mcpTurnRegistry) start(t *mcpTurn, cfg Config) error {
 	return nil
 }
 
-// A catalog change replaces the process, not the client turn. Transfer the
-// existing slot with the claim, then stop the old process outside the lock.
+// A catalog or context change needs a fresh ACP session. Transfer the
+// existing slot with the claim, then cancel the old session outside the lock.
 func (r *mcpTurnRegistry) replace(id string, next *mcpTurn) error {
 	r.mu.Lock()
 	w, err := r.lookupLocked(id, next.scope)
 	if err != nil {
 		r.mu.Unlock()
 		return err
+	}
+	// Hold a second use across session/close and the new session/new.
+	// Otherwise a queued account could evict this process in between.
+	if b := w.turn.bridge; b != nil && b.client != nil {
+		if !borrowACP(b.client) {
+			r.mu.Unlock()
+			return errACPBusy
+		}
+		next.handoff = b.client
 	}
 	r.removeLocked(w)
 	delete(r.live, w.turn)

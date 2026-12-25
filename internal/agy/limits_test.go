@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -28,7 +29,7 @@ func stubLimits(t *testing.T, limits Limits, err error) *int {
 	t.Helper()
 	calls := 0
 	prev := fetchLimitsFunc
-	fetchLimitsFunc = func(Config) (Limits, error) {
+	fetchLimitsFunc = func(context.Context, Config) (Limits, error) {
 		calls++
 		return limits, err
 	}
@@ -242,7 +243,7 @@ func TestLimitsCacheFailureAndRecovery(t *testing.T) {
 	}
 	failure := errors.New("loadCodeAssist: EOF")
 	attempts := 0
-	fetchLimitsFunc = func(Config) (Limits, error) {
+	fetchLimitsFunc = func(context.Context, Config) (Limits, error) {
 		attempts++
 		return Limits{}, failure
 	}
@@ -267,7 +268,7 @@ func TestLimitsCacheFailureAndRecovery(t *testing.T) {
 	if snapshot, at, err := CurrentLimits(other, true); !errors.Is(err, failure) || snapshot != nil || !at.IsZero() {
 		t.Fatalf("unexpected history on first failure: %v, %v, %v", snapshot, at, err)
 	}
-	fetchLimitsFunc = func(Config) (Limits, error) {
+	fetchLimitsFunc = func(context.Context, Config) (Limits, error) {
 		updated := initial
 		updated.Description = "updated"
 		return updated, nil
@@ -343,7 +344,7 @@ func TestLimitsRefreshCoalescesPerAccount(t *testing.T) {
 	var calls atomic.Int32
 	started := make(chan struct{})
 	release := make(chan struct{})
-	fetchLimitsFunc = func(account Config) (Limits, error) {
+	fetchLimitsFunc = func(_ context.Context, account Config) (Limits, error) {
 		if account.AccountHome == cfg.AccountHome {
 			if calls.Add(1) == 1 {
 				close(started)
@@ -382,5 +383,174 @@ func TestLimitsRefreshCoalescesPerAccount(t *testing.T) {
 	other.AccountHome = "/accounts/other"
 	if result, _, err := CurrentLimits(other, true); err != nil || result == nil || result.Description != "updated "+other.AccountHome {
 		t.Fatalf("other account did not refresh independently: %v, %v", result, err)
+	}
+}
+
+func TestManagementOnlyQuotaGeneration(t *testing.T) {
+	cfg, err := ParseConfig([]byte("limits-management-only: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := stubLimits(t, fixtureLimits(t), nil)
+	model := "gemini-3.8-flash"
+	if h := limitHeaders(cfg, model); len(h) != 0 {
+		t.Fatalf("cold headers: %v", h)
+	}
+	// Join any accidentally scheduled refresh before inspecting the stub.
+	cache := limitsCacheFor(cfg)
+	cache.Lock()
+	pending := cache.pending
+	cache.Unlock()
+	if pending != nil {
+		<-pending.done
+	}
+	if *calls != 0 {
+		t.Fatalf("cold generation started %d quota helpers", *calls)
+	}
+	if _, _, err := CurrentLimits(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := limitHeaders(cfg, model).Get("X-AGY-Limit-Group"); got != "Gemini Models" {
+		t.Fatalf("fresh management observation missing: %q", got)
+	}
+	markLimitsStale()
+	if h := limitHeaders(cfg, model); len(h) != 0 {
+		t.Fatalf("published stale quota: %v", h)
+	}
+	if _, _, err := CurrentLimits(cfg, false); err != nil || *calls != 2 {
+		t.Fatalf("management did not refresh stale quota: calls=%d err=%v", *calls, err)
+	}
+	if _, _, err := CurrentLimits(cfg, true); err != nil || *calls != 3 {
+		t.Fatalf("explicit refresh: calls=%d err=%v", *calls, err)
+	}
+}
+
+func TestManagementOnlyQuotaConfig(t *testing.T) {
+	for _, tt := range []struct{ name, raw string }{
+		{"invalid boolean", "limits_management_only: maybe"},
+		{"automatic enforcement", "limits_management_only: true\nenforce_limits: true"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := ParseConfig([]byte(tt.raw)); err == nil {
+				t.Errorf("accepted invalid configuration %q", tt.raw)
+			}
+		})
+	}
+}
+
+func TestManagementOnlyQuotaStopsQueuedAccountsOnReconfigure(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.LimitsManagementOnly = true
+	cfg.AccountHome = "a"
+	started := make(chan string, 2)
+	prev := fetchLimitsFunc
+	invalidateLimits()
+	fetchLimitsFunc = func(ctx context.Context, cfg Config) (Limits, error) {
+		started <- cfg.AccountHome
+		<-ctx.Done()
+		return Limits{}, ctx.Err()
+	}
+	var jobs []*limitsRefresh
+	defer func() {
+		invalidateLimits()
+		for _, job := range jobs {
+			<-job.done
+		}
+		fetchLimitsFunc = prev
+	}()
+	queue := func(cfg Config) {
+		t.Helper()
+		_, job := limitsCacheFor(cfg).lookup(cfg, true)
+		if job == nil {
+			t.Fatal("expected a queued refresh")
+		}
+		jobs = append(jobs, job)
+	}
+	queue(cfg)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first refresh never ran")
+	}
+	cfg.AccountHome = "b"
+	queue(cfg)
+	invalidateLimits()
+	for _, job := range jobs {
+		select {
+		case <-job.done:
+			if !errors.Is(job.result.err, context.Canceled) {
+				t.Errorf("refresh ended with %v", job.result.err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("reconfiguration did not cancel outstanding quota work")
+		}
+	}
+	select {
+	case account := <-started:
+		t.Fatalf("unexpected extra quota invocation for %s", account)
+	default:
+	}
+}
+
+func TestManagementOnlyQuotaRefreshMultipleAccounts(t *testing.T) {
+	const count = 8
+	limits := fixtureLimits(t)
+	release := make(chan struct{})
+	started := make(chan struct{}, count)
+	var active, calls atomic.Int32
+	invalidateLimits()
+	prev := fetchLimitsFunc
+	fetchLimitsFunc = func(ctx context.Context, cfg Config) (Limits, error) {
+		defer active.Add(-1)
+		if active.Add(1) != 1 {
+			t.Errorf("concurrent quota helpers for multiple accounts")
+		}
+		calls.Add(1)
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return Limits{}, ctx.Err()
+		}
+		result := limits
+		result.Description = cfg.AccountHome
+		return result, nil
+	}
+	jobs := make(map[string]*limitsRefresh)
+	defer func() {
+		invalidateLimits()
+		for _, job := range jobs {
+			<-job.done
+		}
+		fetchLimitsFunc = prev
+	}()
+	for i := range count {
+		cfg := DefaultConfig()
+		cfg.AccountHome = string(rune('A' + i))
+		cfg.LimitsManagementOnly = true
+		cache := limitsCacheFor(cfg)
+		_, jobs[cfg.AccountHome] = cache.lookup(cfg, true)
+		if _, same := cache.lookup(cfg, true); same == nil || same != jobs[cfg.AccountHome] {
+			t.Errorf("duplicate lookup started another helper for %s", cfg.AccountHome)
+		}
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no refresh was admitted")
+	}
+	close(release)
+	for home, job := range jobs {
+		select {
+		case <-job.done:
+			if job.result.err != nil || job.result.limits == nil || job.result.limits.Description != home {
+				t.Errorf("incorrect quota for %s: %+v", home, job.result)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("quota queue did not drain")
+		}
+	}
+	if calls.Load() != count || active.Load() != 0 {
+		t.Fatalf("calls=%d active=%d", calls.Load(), active.Load())
 	}
 }

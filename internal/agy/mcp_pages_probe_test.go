@@ -4,8 +4,6 @@ package agy
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,26 +17,16 @@ func TestMCPPageDelivery(t *testing.T) {
 }
 
 func probeMCPFollowup(t *testing.T, paged bool) {
-	bin := os.Getenv("AGY_MCP_PROBE_BIN")
-	if !filepath.IsAbs(bin) || !isExecutableFile(bin) {
-		t.Fatal("set AGY_MCP_PROBE_BIN to the absolute path of a local agy executable")
-	}
-	defer dropAllConvs()
-	cfg := DefaultConfig()
-	cfg.AccountHome = t.TempDir()
-	cfg.BinaryPath = filepath.Join(cfg.AccountHome, "agy")
-	cfg.RequestTimeout = "40s"
-	wrapper, err := os.ReadFile("testdata/mcp_probe.py")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(cfg.BinaryPath, wrapper, 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { mcpTurns.cancelExcept(nil) })
+	cfg := setupMCPProbe(t)
 	opts := agyOptions{HasTools: true}
 	size := 90000
 	if paged {
+		// Exercise persisted history and re-issued page references across
+		// a real process replacement, even with the slot limit at one.
+		cfg.ACPRecycleAfterSessions = 1
+		prev := CurrentConfig()
+		SetConfig(cfg)
+		t.Cleanup(func() { SetConfig(prev) })
 		size = 120000 // Exercise ACP prefix delivery and MCP paging on the same turn.
 	}
 	input := []responseObject{{"role": "user", "content": "page-fixture original question" + strings.Repeat("q", size) + "end of question"}}
@@ -62,6 +50,10 @@ func probeMCPFollowup(t *testing.T, paged bool) {
 		return r
 	}
 	first := run()
+	resident := livePooledACP(cfg)
+	if resident == nil {
+		t.Fatal("tool handoff did not retain a process")
+	}
 	if first.prompt.bytes < int64(size) || first.prompt.failures != 0 ||
 		(paged && (first.prompt.parts != 2 || first.prompt.seedTime < 150*time.Millisecond)) ||
 		(!paged && first.prompt.parts != 1) {
@@ -82,6 +74,10 @@ func probeMCPFollowup(t *testing.T, paged bool) {
 	}
 	if r.Response != "page received" || len(r.toolCalls) != 0 || metrics["mcp.result_bytes"] != int64(len(output)) || (paged && (metrics["mcp.result_paged"] != 1 || metrics["mcp.result_page_reads"] != 1)) {
 		t.Fatal("middle page did not reach the model")
+	}
+	if paged {
+		awaitACPExit(t, resident)
+		t.Log("reaped the first resident before restoring history and pages")
 	}
 	input = append(input, responseObject{"role": "user", "content": "follow-up fixture"})
 	follow := run()

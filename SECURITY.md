@@ -17,11 +17,12 @@
 
 ## 2. Process Lifecycle & Orphan Prevention
 
-Spawning host processes requires rigorous lifecycle management to prevent process leaks and zombie processes. `cpa-agy-relay` enforces the following guarantees:
+The plugin shares a resident `agy acp` across compatible sessions for one physical account HOME. Different logins require separate homes. The process budget covers starting, running and retiring ACP children until the operating system reaps them. It defaults to one per plugin instance. Login, quota, version and fallback model commands and short-lived permission helpers run separately.
 
 - **Dedicated Process Groups**: Every spawned `agy` execution is assigned to its own dedicated process group (`Setpgid: true` on POSIX/Unix systems; `CREATE_NEW_PROCESS_GROUP` on Windows).
-- **ACP turn cancellation**: A timeout or rejected stream update cancels the active turn. A resident agy process can serve additional sessions until the plugin retires it.
-- **Central Process Registry**: Every active command is tracked in a thread-safe registry. When the plugin is unloaded or CLIProxyAPI shuts down (`cliproxyPluginShutdown`), all registered process trees across the host are immediately and completely reaped.
+- A timeout or rejected stream update cancels the affected turn. Pending tools keep the resident busy. If a session fails to close, the resident drains its other sessions and retires. A process failure interrupts all its sessions. The relay invalidates pending tool IDs without replaying delivered actions.
+- Idle residents expire after five minutes by default. After 64 successful session opens or restores, a resident drains pending work and exits so the OS can reclaim per-session resources retained by the CLI.
+- The process pool tracks ACP residents. A separate registry tracks auxiliary commands. The plugin stops both during shutdown.
 - **Pipe Drain Deadlock Prevention**: Commands enforce a strict `WaitDelay` to guarantee that abandoned I/O pipes cannot cause process hangs.
 
 ---
@@ -48,7 +49,9 @@ To prevent command injection, binary substitution, or PATH manipulation attacks:
 
 ## 5. Sandboxing & Permission Model
 
-- Forwarded ACP sessions use private working directories, disable default customizations and ignore the legacy `dangerously_skip_permissions` switch. The plugin checks the pre-tool hook configuration before sending prompts. Prompt mode denies native tools. MCP permissions are limited to the active client catalog.
+- The relay uses one IPv4 loopback HTTP listener while native-capable residents exist. The plugin selects the address and rejects foreign Host headers and requests carrying an Origin. Each turn has a random MCP route and bearer token. A separate resident secret authenticates the pre-tool hook. These credentials do not grant access to a Google account.
+- Only registered tools for the active ACP session can be approved. The hook sends the conversation ID, step, tool name and call ID. The relay checks MCP call metadata against the session, rejects unknown tools and unregisters the route at turn end. Session setup, prefix seeding and ordinary text prompts have no tool permissions.
+- Forwarded ACP sessions share their resident’s private working directory, disable default customizations and ignore the legacy `dangerously_skip_permissions` switch. The plugin checks the pre-tool hook configuration before sending prompts. Prompt mode denies native tools. MCP permissions are limited to the active client catalog.
 - The optional batch wrapper validates the filtered tool names and argument schemas before delivery. Only the client executes actions. Batch IDs expire together and can be claimed once by the originating account and client.
 - The bridge-local result reader accepts only a random handle and byte range. It cannot access paths, URLs or another bridge. It is excluded from client dispatch and batch targets. Handles expire after five minutes or at turn end. Only an exact history match can issue new handles from resubmitted text. The history index holds fingerprints, session references and message positions in memory.
 - Hook enforcement depends on the CLI. Use a least-privileged service account and restrict access to the host.

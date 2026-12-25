@@ -30,7 +30,15 @@ type acpConv struct {
 	promptCatalog *promptCatalog
 }
 
+// A physical HOME has a single session namespace, including symlink aliases.
 type sessionKey struct{ home, id string }
+
+func (c *acpClient) sessionHome() string {
+	if c.resident != nil {
+		return c.resident.account
+	}
+	return SessionHome(c.home)
+}
 
 var acpConvs = struct {
 	sync.Mutex
@@ -42,16 +50,16 @@ var acpConvs = struct {
 // Claim by transcript or explicit ID under the same lock. A transcript miss can replay in a new
 // session, but an explicit ID must never split a conversation or attach to another in-flight turn.
 func claimConv(key, home, id string) (*acpConv, func(), error) {
+	ref := sessionKey{SessionHome(home), id}
 	acpConvs.Lock()
 	defer acpConvs.Unlock()
-	ref := sessionKey{home, id}
 	if id != "" {
 		if acpConvs.busy[ref] != 0 {
 			return nil, nil, NewError(CodeRequestScoped, "This conversation is busy. Retry after the current turn.", 409)
 		}
 		delete(acpConvs.native, ref)
 		for k, conv := range acpConvs.m {
-			if conv.sessionID == id && conv.client.home == home {
+			if conv.sessionID == id && conv.client.sessionHome() == ref.home {
 				key = k
 				break
 			}
@@ -68,7 +76,7 @@ func claimConv(key, home, id string) (*acpConv, func(), error) {
 		if c == nil {
 			return nil, nil, nil
 		}
-		ref = sessionKey{c.client.home, c.sessionID}
+		ref = sessionKey{c.client.sessionHome(), c.sessionID}
 		if acpConvs.busy[ref] != 0 {
 			acpConvs.m[key] = c
 			return nil, nil, nil
@@ -91,7 +99,7 @@ func holdSessionLocked(ref sessionKey) func() {
 
 // Reserve the ID before eviction so a pending close cannot cancel a subsequent explicit resume.
 func evictConvLocked(c *acpConv) {
-	release := holdSessionLocked(sessionKey{c.client.home, c.sessionID})
+	release := holdSessionLocked(sessionKey{c.client.sessionHome(), c.sessionID})
 	safeGo("closeConv", func() {
 		defer release()
 		c.client.closeSession(c.sessionID)
@@ -100,6 +108,10 @@ func evictConvLocked(c *acpConv) {
 
 func putConv(key string, c *acpConv) {
 	acpConvs.Lock()
+	if !c.client.alive() {
+		acpConvs.Unlock()
+		return
+	}
 	c.lastUsed = time.Now()
 	c.cacheKey = key
 	if old := acpConvs.m[key]; old != nil && old != c {
@@ -188,6 +200,9 @@ func (p *acpPlan) ensureFull() ([]acpPromptBlock, error) {
 func (p *acpPlan) release() {
 	if t := p.reservedNative; t != nil {
 		t.cancel()
+		if t.handoff != nil {
+			releaseACP(t.handoff)
+		}
 		mcpTurns.finish(t)
 		p.reservedNative = nil
 	}
@@ -225,7 +240,7 @@ func planACP(req Request, opts agyOptions, cfg Config) (*acpPlan, error) {
 		if plan.nativeCatalog != nil {
 			return plan, nil
 		}
-	} else if pending, err := mcpContinuation(chatReq.Messages); err != nil || len(pending) > 0 {
+	} else if pending, err := mcpContinuation(chatReq.Messages[:mcpResultEnd(chatReq.Messages)]); err != nil || len(pending) > 0 {
 		return nil, NewError(CodeRequestScoped, "native MCP results cannot be resumed in prompt mode", 409)
 	}
 
@@ -310,7 +325,7 @@ func (p *acpPlan) retainConv(conv *acpConv, reply string, toolCalls []toolcall.C
 	}
 	if p.opts.ConversationID != "" {
 		// The client may have sent only the latest message. Never index this as a full transcript.
-		putConv("id:"+conv.client.home+"\x00"+conv.sessionID, conv)
+		putConv("id:"+conv.client.sessionHome()+"\x00"+conv.sessionID, conv)
 		return
 	}
 	assistant := chatMessage{Role: "assistant"}

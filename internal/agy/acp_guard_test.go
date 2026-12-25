@@ -19,6 +19,7 @@ func TestPromptGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseACP(c)
 	if c.guardDir == "" || c.guardDir == cfg.Workdir || c.cmd.Dir != c.guardDir || slices.Contains(c.cmd.Args, "--dangerously-skip-permissions") || !slices.Contains(c.cmd.Args, "--include-default-customizations=false") {
 		t.Fatal("unsafe prompt process configuration")
 	}
@@ -55,5 +56,20 @@ func TestPromptGuard(t *testing.T) {
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Fatal("unguarded prompt reached process")
+	}
+}
+
+func TestResidentGuardHelperRequired(t *testing.T) {
+	cfg, _ := setupMCPAndPromptAgents(t)
+	c := mustAcquireACP(t, cfg)
+	defer releaseACP(c)
+	if err := os.Remove(filepath.Join(c.guardDir, "agy-relay-guard")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.call(context.Background(), "session/prompt", map[string]any{}); err == nil || !strings.Contains(err.Error(), "isolation") {
+		t.Fatalf("unguarded call: %v", err)
+	}
+	if livePooledACP(cfg) != nil {
+		t.Fatal("resident with missing guard stayed reusable")
 	}
 }

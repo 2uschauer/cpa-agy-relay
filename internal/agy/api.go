@@ -72,12 +72,14 @@ type StreamOutput struct {
 
 // Shutdown releases processes on the native ABI shutdown callback.
 func Shutdown() {
+	invalidateLimits()
 	process.Children.KillAll()
 	closeAllACP()
 }
 
-// Retire prevents new ACP work and stops pooled and temporary ACP clients during hot reload.
+// Retire prevents new ACP work and stops running and starting ACP residents during hot reload.
 func Retire() {
+	invalidateLimits()
 	process.Children.KillAll()
 	retireAllACP()
 }

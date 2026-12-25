@@ -104,6 +104,7 @@ func TestACPSeedInterruptAndVersionGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseACP(c)
 	blocks := []acpPromptBlock{{"type": "text", "text": strings.Repeat("x", acpTextBudget+200)}}
 	for _, version := range []string{"", "1.5.16"} {
 		var stats acpPromptStats
@@ -203,6 +204,7 @@ func TestACPSeedKeepsAttachmentsOnFinalPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer releaseACP(c)
 	text := strings.Repeat("a", acpTextBudget+50)
 	blocks := []acpPromptBlock{
 		{"type": "text", "text": text},

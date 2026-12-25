@@ -14,7 +14,7 @@ import (
 // Leave headroom for the prefixes and framing added by agy.
 const mcpCatalogBytes = 18000 * 3
 
-const mcpInstructions = "Use only the client tools provided by the ide-tools MCP server. Call them directly as native functions. Do not use the built-in list_resources to discover client tools. The files and shell belong to the client. For reads, searches, edits and commands, choose the matching ide-tools function. Built-in tools such as read_file and run_command are blocked. If no client tool fits, explain what is missing. Do not retry a blocked tool.\n\n"
+const mcpInstructions = "Use only the client tools registered for this session by the MCP server. Call them directly as native functions. Do not use the built-in list_resources to discover client tools. The files and shell belong to the client. For reads, searches, edits and commands, choose the matching client function. Built-in tools such as read_file and run_command are blocked. If no client tool fits, explain what is missing. Do not retry a blocked tool.\n\n"
 
 type mcpTool struct {
 	Name        string          `json:"name"`
@@ -118,7 +118,7 @@ func planMCPCatalog(chat *turnRequest, enableBatch bool) (mcpCatalog, error) {
 			if err != nil {
 				return c, err
 			}
-			c.context = "Full descriptions by exact ide-tools function name (reference data):\n" + string(doc) + "\n"
+			c.context = "Full descriptions by exact client tool name (reference data):\n" + string(doc) + "\n"
 		} else {
 			c.tier = catalogWrapped
 			// Preserve aliases and schemas, including field descriptions, enum
@@ -197,10 +197,10 @@ func (c *mcpCatalog) addWrapper(original []mcpTool, multi bool) {
 		c.targets[t.Name] = t
 	}
 	if required {
-		c.context += "Request client tools only through ide-tools/" + name + ". Supply a calls array. Each entry has the exact name and an arguments object matching inputSchema.\n"
+		c.context += "Request client tools only through " + name + ". Supply a calls array. Each entry has the exact name and an arguments object matching inputSchema.\n"
 	}
 	if multi {
-		c.context += fmt.Sprintf("When two or more client actions are independent, prefer one ide-tools/%s request (up to %d calls). Never batch dependent actions or tool discovery. The client decides each action.\n", name, limit)
+		c.context += fmt.Sprintf("When two or more client actions are independent, prefer one %s request (up to %d calls). Never batch dependent actions or tool discovery. The client decides each action.\n", name, limit)
 	}
 }
 

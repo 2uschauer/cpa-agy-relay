@@ -301,7 +301,10 @@ func TestACPQuiesceAndShutdown(t *testing.T) {
 }
 
 func TestACPRetiresDisabledAndLastAccountWithoutKillingBusyTurns(t *testing.T) {
+	cfg, _, _, _ := setupFakeACP(t)
 	env := NewDiscoveryFixture(t)
+	cfg.ACPMaxProcesses = 2
+	SetConfig(cfg)
 	a := env.Account(t, "acct-a", true)
 	b := env.Account(t, "acct-b", true)
 	env.AuthFile(t, "a.json", `{"type":"agy-relay","home":"`+a+`"}`)
@@ -309,19 +312,17 @@ func TestACPRetiresDisabledAndLastAccountWithoutKillingBusyTurns(t *testing.T) {
 	mustForAuth(t, a)
 	mustForAuth(t, b)
 
-	fakeRes := func(home string) *acpClient {
-		return &acpClient{key: "fake:" + home, home: home, cmd: &exec.Cmd{}, in: nopWriteCloser{}, dead: make(chan struct{})}
+	cfg.AccountHome = a
+	residentA, err := acquireACP(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	residentA, residentB := fakeRes(a), fakeRes(b)
-	residentB.busy.Store(1)
-	acpPool.Lock()
-	acpPool.clients = map[string]*acpClient{residentA.key: residentA, residentB.key: residentB}
-	acpPool.Unlock()
-	t.Cleanup(func() {
-		acpPool.Lock()
-		acpPool.clients = map[string]*acpClient{}
-		acpPool.Unlock()
-	})
+	releaseACP(residentA)
+	cfg.AccountHome = b
+	residentB, err := acquireACP(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	env.AuthFile(t, "b.json", `{"type":"agy-relay","disabled":true,"home":"`+b+`"}`)
 	ReconcileAccounts()
@@ -333,7 +334,7 @@ func TestACPRetiresDisabledAndLastAccountWithoutKillingBusyTurns(t *testing.T) {
 	if !residentA.alive() {
 		t.Fatal("enabled resident was closed")
 	}
-	residentB.busy.Store(0)
+	releaseACP(residentB)
 	deadline := time.Now().Add(3 * time.Second)
 	for residentB.alive() && time.Now().Before(deadline) {
 		time.Sleep(25 * time.Millisecond)
@@ -732,7 +733,7 @@ func TestACPMessageContentReleasesEarlierMediaOnInvalidBlockTypeAndVideoStringUR
 	}
 }
 
-func TestACPProtectedMediaCountLimitAndWriteCancellationAndTempShutdown(t *testing.T) {
+func TestACPProtectedMediaCountLimitAndWriteCancellation(t *testing.T) {
 	dir := t.TempDir()
 	requestKeep := map[string]bool{}
 	t.Cleanup(func() {
@@ -772,21 +773,20 @@ func TestACPProtectedMediaCountLimitAndWriteCancellationAndTempShutdown(t *testi
 	if !client.alive() {
 		t.Fatal("client must stay alive when ctx expires before enqueue")
 	}
+}
 
-	// Temporary discovery clients tracked in acpPool.temps must be closed by retireAllACP.
-	resetACPQuiesceForTest()
-	t.Cleanup(resetACPQuiesceForTest)
-	temp := &acpClient{
-		dead: make(chan struct{}),
-		in:   nopWriteCloser{},
-		cmd:  &exec.Cmd{},
+func TestACPShutdownClosesDiscoveryLease(t *testing.T) {
+	cfg, _, _, _ := setupFakeACP(t)
+	c, err := acquireACP(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	acpPool.Lock()
-	acpPool.temps[temp] = struct{}{}
-	acpPool.Unlock()
+	defer releaseACP(c)
 	retireAllACP()
-	if temp.alive() {
-		t.Fatal("expected retireAllACP to shut down tracked temporary discovery client")
+	select {
+	case <-c.exited:
+	default:
+		t.Fatal("shutdown returned before Wait completed")
 	}
 }
 

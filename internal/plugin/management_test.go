@@ -11,13 +11,22 @@ import (
 )
 
 func TestHandleManagementLimits(t *testing.T) {
-	for _, tt := range []struct{ name, legacy string }{
+	for _, tt := range []struct {
+		name, legacy   string
+		managementOnly bool
+	}{
 		{name: "standalone", legacy: "0"},
 		{name: "slash command", legacy: "1"},
+		{name: "management only", legacy: "0", managementOnly: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("CPA_TEST_LEGACY_USAGE", tt.legacy)
 			setupUsage(t)
+			if tt.managementOnly {
+				cfg := agy.CurrentConfig()
+				cfg.LimitsManagementOnly = true
+				agy.SetConfig(cfg)
+			}
 			resp := handleManagement(managementRequest{Method: "GET", Path: "/v0/management/agy-relay/limits"})
 			if resp.StatusCode != http.StatusOK || resp.Headers.Get("Cache-Control") != "no-store" {
 				t.Fatalf("status = %d body=%s", resp.StatusCode, resp.Body)

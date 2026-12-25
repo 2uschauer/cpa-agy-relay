@@ -16,19 +16,19 @@ func TestMCPUsageResumedSessionAndDelayedSnapshot(t *testing.T) {
 	}
 	path := filepath.Join(dir, "transcript.jsonl")
 	const history = `{"type":"USER_INPUT","step_index":0}
-{"type":"PLANNER_RESPONSE","step_index":1,"source":"MODEL","status":"DONE","input_tokens":80000,"output_tokens":200,"tool_calls":[{"name":"mcp_ide-tools_lookup"}]}
+{"type":"PLANNER_RESPONSE","step_index":1,"source":"MODEL","status":"DONE","input_tokens":80000,"output_tokens":200,"tool_calls":[{"name":"mcp_rtest_lookup"}]}
 `
 	const seed = `{"type":"USER_INPUT","step_index":2}
 {"type":"PLANNER_RESPONSE","step_index":3,"source":"MODEL","status":"DONE","input_tokens":60000,"output_tokens":7}
 `
 	const turn = `{"type":"USER_INPUT","step_index":4}
 {"type":"PLANNER_RESPONSE","step_index":5,"source":"MODEL","status":"DONE","input_tokens":100,"cache_read_tokens":40,"output_tokens":3,"tool_calls":[{"name":"read_file"}]}
-{"type":"PLANNER_RESPONSE","step_index":7,"source":"MODEL","status":"DONE","input_tokens":4,"cache_read_tokens":140,"output_tokens":5,"tool_calls":[{"name":"mcp_ide-tools_lookup"}]}
+{"type":"PLANNER_RESPONSE","step_index":7,"source":"MODEL","status":"DONE","input_tokens":4,"cache_read_tokens":140,"output_tokens":5,"tool_calls":[{"name":"mcp_rtest_lookup"}]}
 `
 	if err := os.WriteFile(path, []byte(history), 0600); err != nil {
 		t.Fatal(err)
 	}
-	usage := startMCPUsage(home, "session", true)
+	usage := startMCPUsage(home, "session", "mcp_rtest_", true)
 	if err := os.WriteFile(path, []byte(history+seed+turn[:len(turn)-3]), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestMCPUsageResumedSessionAndDelayedSnapshot(t *testing.T) {
 	if first != (agyUsage{InputTokens: 284, CacheReadTokens: 180, OutputTokens: 8, TotalTokens: 292}) {
 		t.Fatalf("first handoff with historical and internal generations: %+v", first)
 	}
-	const next = `{"type":"PLANNER_RESPONSE","step_index":9,"source":"MODEL","status":"DONE","input_tokens":7,"cache_read_tokens":50,"output_tokens":13,"tool_calls":[{"name":"mcp_ide-tools_lookup"}]}
+	const next = `{"type":"PLANNER_RESPONSE","step_index":9,"source":"MODEL","status":"DONE","input_tokens":7,"cache_read_tokens":50,"output_tokens":13,"tool_calls":[{"name":"mcp_rtest_lookup"}]}
 `
 	if err := os.WriteFile(path, []byte(history+seed+turn+next), 0600); err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func TestMCPUsageResumedSessionAndDelayedSnapshot(t *testing.T) {
 }
 
 func TestMCPUsageFallbackWithoutRestoredTranscript(t *testing.T) {
-	u := startMCPUsage(t.TempDir(), "missing", true)
+	u := startMCPUsage(t.TempDir(), "missing", "mcp_rtest_", true)
 	if got := u.atCall(context.Background(), 0); got != (agyUsage{}) {
 		t.Fatalf("unexpected usage: %+v", got)
 	}
@@ -228,18 +228,18 @@ func TestMCPUsageUnconfirmedWithoutEvidence(t *testing.T) {
 }
 
 func TestMCPUsageLegacyNewGenerationNeedsCounts(t *testing.T) {
-	u := startMCPUsage(t.TempDir(), "demo", false)
+	u := startMCPUsage(t.TempDir(), "demo", "mcp_rtest_", false)
 	if err := os.MkdirAll(filepath.Dir(u.path), 0700); err != nil {
 		t.Fatal(err)
 	}
 	const first = `{"step_index":0,"type":"USER_INPUT"}
-{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","input_tokens":70,"output_tokens":5,"tool_calls":[{"name":"mcp_ide-tools_lookup"}]}
+{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","input_tokens":70,"output_tokens":5,"tool_calls":[{"name":"mcp_rtest_lookup"}]}
 `
 	if err := os.WriteFile(u.path, []byte(first), 0600); err != nil {
 		t.Fatal(err)
 	}
 	u.atCall(context.Background(), 0)
-	const next = `{"step_index":3,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","tool_calls":[{"name":"mcp_ide-tools_lookup"}]}`
+	const next = `{"step_index":3,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","tool_calls":[{"name":"mcp_rtest_lookup"}]}`
 	if err := os.WriteFile(u.path, []byte(first+next), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -262,12 +262,12 @@ func TestMCPUsageLocalReadDoesNotCountAsHandoff(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "transcript.jsonl")
 	rows := `{"type":"USER_INPUT","step_index":0}
-{"type":"PLANNER_RESPONSE","step_index":1,"source":"MODEL","status":"DONE","input_tokens":90,"output_tokens":2,"tool_calls":[{"name":"mcp_ide-tools_relay_read_result_1"},{"name":"mcp_ide-tools_relay_read_result"}]}
+{"type":"PLANNER_RESPONSE","step_index":1,"source":"MODEL","status":"DONE","input_tokens":90,"output_tokens":2,"tool_calls":[{"name":"mcp_rtest_relay_read_result_1"},{"name":"mcp_rtest_relay_read_result"},{"name":"mcp_other_lookup"}]}
 `
 	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
 		t.Fatal(err)
 	}
-	u := mcpTurnUsage{path: path, before: -1, reader: "relay_read_result_1"}
+	u := mcpTurnUsage{path: path, before: -1, prefix: "mcp_rtest_", reader: "relay_read_result_1"}
 	sample, ok := u.snapshot()
 	if !ok || sample.calls != 1 || sample.usage.TotalTokens != 92 {
 		t.Fatalf("wrong usage: %+v", sample)

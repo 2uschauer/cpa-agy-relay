@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -40,6 +41,7 @@ func TestNativeToolResponseUsageByClient(t *testing.T) {
 	}{{"Codex Desktop/0.177", true}, {"Codex Desktop/0.177", false}, {"deepseek-harness/0.2", false}, {"", false}} {
 		t.Run(fmt.Sprintf("%s/turnUsage=%t", tc.ua, tc.turnUsage), func(t *testing.T) {
 			t.Setenv("CPA_TEST_MCP_TURN_USAGE", fmt.Sprint(tc.turnUsage))
+			t.Cleanup(closeAllACP)
 			req := fallbackRequest(t, tools, "auto")
 			req.Headers = http.Header{"User-Agent": {tc.ua}}
 			type wireResponse struct {
@@ -389,8 +391,13 @@ func TestMCPResultWithOversizedCatalogReplaysOnce(t *testing.T) {
 	if _, err := executeNonStreamACP(req, tiny, opts); mcpErrorStatus(err) != http.StatusRequestEntityTooLarge {
 		t.Fatalf("configured prompt size limit: %v", err)
 	}
-	if _, pending := MCPCallOwner(callID); !pending {
-		t.Fatal("preflight consumed the pending result")
+	pending, err := mcpTurns.peek(callID, mcpScope(req, cfg, opts))
+	if err != nil {
+		t.Fatalf("preflight consumed the pending result: %v", err)
+	}
+	originalDeadline, ok := pending.turn.ctx.Deadline()
+	if !ok {
+		t.Fatal("missing request deadline")
 	}
 	plan, err := planACP(req, opts, cfg)
 	if err != nil {
@@ -400,6 +407,20 @@ func TestMCPResultWithOversizedCatalogReplaysOnce(t *testing.T) {
 	if plan.nativeCatalog == nil || plan.nativeCatalog.tier != catalogCompact || plan.opts.ConversationID != "" || len(plan.resumeNative) > 0 {
 		t.Fatal("changed catalog should replay in a new isolated native turn")
 	}
+	if deadline, ok := plan.reservedNative.ctx.Deadline(); !ok || deadline != originalDeadline {
+		t.Fatal("replay granted a fresh request timeout")
+	}
+	// Even while the caller is preparing the replacement, a waiting account
+	// must not be able to evict the original resident.
+	other := cfg
+	other.AccountHome = t.TempDir()
+	other.ACPProcessWaitTimeout = "40ms"
+	foreign, err := acquireACP(context.Background(), other)
+	if foreign != nil {
+		releaseACP(foreign)
+	}
+	expectACPBusy(t, err)
+
 	if _, err := executeNonStreamACP(req, cfg, opts); mcpErrorStatus(err) != http.StatusConflict {
 		t.Fatalf("accepted a second delivery of the same result: %v", err)
 	}

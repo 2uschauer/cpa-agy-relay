@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,7 +32,18 @@ type catalogEntry struct {
 	failedAt   time.Time
 	models     []Model
 	nativeByID map[string]string
-	loading    chan struct{}
+	loading    *catalogLoad
+}
+
+// A cold registration may wait for capacity. A request-time model lookup
+// must leave that wait to execution. Publish the outcome to all waiters so
+// a blocked account does not spend the timeout once per concurrent caller.
+type catalogLoad struct {
+	done       chan struct{}
+	admission  acpAdmission
+	models     []Model
+	nativeByID map[string]string
+	err        error
 }
 
 type catalogState struct {
@@ -263,7 +273,7 @@ func standardBuiltinModels() []Model {
 }
 
 func discoverModels(cfg Config) []Model {
-	models, _, _ := loadCatalog(cfg)
+	models, _, _ := loadCatalog(cfg, waitForACPSlot)
 	return cloneModels(models)
 }
 
@@ -272,9 +282,10 @@ func builtinCatalog() ([]Model, map[string]string) {
 	return models, map[string]string{models[0].ID: ""}
 }
 
-// loadCatalog returns the catalog of cfg's account home; ok is false when discovery failed and the
-// builtin list stands in. Concurrent first loads of one home wait for a single discovery.
-func loadCatalog(cfg Config) (models []Model, nativeByID map[string]string, ok bool) {
+// loadCatalog coalesces first loads by account. Only upstream failures
+// trigger the retry backoff. An acp_busy miss can be retried as soon as a
+// different HOME releases its resident.
+func loadCatalog(cfg Config, admission acpAdmission) (models []Model, nativeByID map[string]string, err error) {
 	key := catalogKey(cfg)
 	for {
 		modelCatalog.Lock()
@@ -284,69 +295,93 @@ func loadCatalog(cfg Config) (models []Model, nativeByID map[string]string, ok b
 			modelCatalog.entries[key] = entry
 		}
 		cached := len(entry.models) > 0
+		backingOff := time.Since(entry.failedAt) < catalogRetryAfter
 		switch {
-		case cached && (time.Since(entry.fetchedAt) < catalogTTL || entry.loading != nil || time.Since(entry.failedAt) < catalogRetryAfter):
+		case cached && (time.Since(entry.fetchedAt) < catalogTTL || entry.loading != nil || backingOff):
 			models, nativeByID = entry.models, entry.nativeByID
 			modelCatalog.Unlock()
-			return models, nativeByID, true
+			return models, nativeByID, nil
 		case entry.loading != nil:
-			wait := entry.loading
+			load := entry.loading
 			modelCatalog.Unlock()
-			<-wait
-			continue
-		case time.Since(entry.failedAt) < catalogRetryAfter:
-			if cachedModels, cachedMapping := readModelCatalogCache(cfg); len(cachedModels) > 0 {
-				cachedModels = normalizeCachedModelNames(cachedModels)
-				if modelCatalog.entries[key] == entry {
-					entry.models, entry.nativeByID = cachedModels, cachedMapping
+			if admission == skipBusyACP && load.admission == waitForACPSlot {
+				// The registration may be queued behind another HOME.
+				// Resolve from disk or let the request use its model ID.
+				if models, nativeByID = readModelCatalogCache(cfg); len(models) > 0 {
+					return normalizeCachedModelNames(models), nativeByID, nil
 				}
-				modelCatalog.Unlock()
-				return cachedModels, cachedMapping, true
+				models, nativeByID = builtinCatalog()
+				return models, nativeByID, errACPBusy
 			}
+			<-load.done
+			if load.err == errACPBusy && load.admission == skipBusyACP && admission == waitForACPSlot {
+				// A registration joining an opportunistic lookup still
+				// has its full slot wait available.
+				continue
+			}
+			return load.models, load.nativeByID, load.err
+		case backingOff:
 			modelCatalog.Unlock()
+			if models, nativeByID = readModelCatalogCache(cfg); len(models) > 0 {
+				return normalizeCachedModelNames(models), nativeByID, nil
+			}
 			models, nativeByID = builtinCatalog()
-			return models, nativeByID, false
+			return models, nativeByID, modelDiscoveryError()
 		}
-		loading := make(chan struct{})
-		entry.loading = loading
+		load := &catalogLoad{done: make(chan struct{}), admission: admission}
+		entry.loading = load
+		fallback, mapping := entry.models, entry.nativeByID
 		modelCatalog.Unlock()
 
-		models, nativeByID, ok = discoverCatalog(cfg)
-
+		if !cached {
+			fallback, mapping = readModelCatalogCache(cfg)
+		}
+		mode := admission
+		if len(fallback) > 0 {
+			mode = skipBusyACP
+		}
+		models, nativeByID, err = discoverCatalog(cfg, mode)
+		now := time.Now()
 		modelCatalog.Lock()
 		entry.loading = nil
-		if ok {
-			if modelCatalog.entries[key] == entry {
-				entry.fetchedAt, entry.failedAt = time.Now(), time.Time{}
-				entry.models, entry.nativeByID = models, nativeByID
-			}
+		if err == nil {
+			entry.fetchedAt, entry.failedAt = now, time.Time{}
 		} else {
-			entry.failedAt = time.Now()
-			if cached {
-				models, nativeByID, ok = entry.models, entry.nativeByID, true
-			} else if cachedModels, cachedMapping := readModelCatalogCache(cfg); len(cachedModels) > 0 {
-				models = mergeCatalogModels(models, normalizeCachedModelNames(cachedModels))
-				nativeByID = mergeCatalogMapping(nativeByID, cachedMapping)
-				if modelCatalog.entries[key] == entry {
-					entry.models, entry.nativeByID = models, nativeByID
+			if isModelDiscoveryError(err) {
+				entry.failedAt = now
+			}
+			if len(fallback) > 0 {
+				if cached {
+					models, nativeByID = fallback, mapping
+				} else {
+					models = mergeCatalogModels(models, normalizeCachedModelNames(fallback))
+					nativeByID = mergeCatalogMapping(nativeByID, mapping)
 				}
-				ok = true
+				err = nil
 			}
 		}
+		if err == nil && modelCatalog.entries[key] == entry {
+			entry.models, entry.nativeByID = models, nativeByID
+		}
+		load.models, load.nativeByID, load.err = models, nativeByID, err
+		close(load.done)
 		modelCatalog.Unlock()
-		close(loading)
-		return models, nativeByID, ok
+		return models, nativeByID, err
 	}
 }
 
-func discoverCatalog(cfg Config) ([]Model, map[string]string, bool) {
+func discoverCatalog(cfg Config, admission acpAdmission) ([]Model, map[string]string, error) {
 	models, nativeByID := builtinCatalog()
 	discoveryComplete := false
 
-	if discovered, mapping, err := discoverModelsACP(cfg); err == nil {
+	if discovered, mapping, err := discoverModelsACP(cfg, admission); err == nil {
 		models = append(models, discovered...)
 		mergeDiscoveredNativeMap(nativeByID, mapping)
 		discoveryComplete = true
+	} else if code := AsError(err).Code; code == CodeRequestScoped || code == "plugin_quiescing" || code == "agy_acp_invalidated" {
+		// Do not launch a second CLI to work around a local capacity or
+		// lifecycle decision. loadCatalog can still use the last good cache.
+		return models, nativeByID, err
 	}
 
 	if err := ValidateBinaryPath(cfg.BinaryPath); err == nil && !discoveryComplete {
@@ -382,14 +417,15 @@ func discoverCatalog(cfg Config) ([]Model, map[string]string, bool) {
 	for i := range models {
 		models[i].Name = models[i].ID
 	}
-	if discoveryComplete {
-		writeModelCatalogCache(cfg, models, nativeByID)
+	if !discoveryComplete {
+		return models, nativeByID, modelDiscoveryError()
 	}
-	return models, nativeByID, discoveryComplete
+	writeModelCatalogCache(cfg, models, nativeByID)
+	return models, nativeByID, nil
 }
 
 // discoverModelsACP lists the models of cfg's account from its resident agy.
-func discoverModelsACP(cfg Config) ([]Model, map[string]string, error) {
+func discoverModelsACP(cfg Config, admission acpAdmission) ([]Model, map[string]string, error) {
 	if err := beginACPWork(); err != nil {
 		return nil, nil, err
 	}
@@ -397,30 +433,15 @@ func discoverModelsACP(cfg Config) ([]Model, map[string]string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), acpDiscoverTimeout)
 	defer cancel()
-	c := livePooledACP(cfg)
-	switch {
-	case c != nil:
-	case cfg.ACPToolTransport != "mcp" && (cfg.AccountHome != "" || processHomeServesRequests()):
-		var err error
-		if c, err = acquireACP(ctx, cfg); err != nil {
-			return nil, nil, err
-		}
-	default:
-		temp, err := startACP(ctx, cfg, "discovery", nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer func() {
-			untrackTempACP(temp)
-			temp.shutdown(errors.New("discovery finished"))
-		}()
-		c = temp
+	c, err := acquireResident(ctx, cfg, admission)
+	if err != nil {
+		return nil, nil, err
 	}
-	c.busy.Add(1)
-	defer c.busy.Add(-1)
+	defer releaseACP(c)
 	cwd := resolveSessionWorkdir(cfg.Workdir)
 	set, err := c.listModels(ctx, cwd)
 	if err != nil {
+		retireColdACP(c)
 		return nil, nil, err
 	}
 	var models []Model
@@ -456,16 +477,6 @@ func discoverModelsACP(cfg Config) ([]Model, map[string]string, error) {
 		return nil, nil, fmt.Errorf("agy acp reported no models")
 	}
 	return models, mapping, nil
-}
-
-func processHomeServesRequests() bool {
-	homes, _ := enabledAgyHomes(AuthDir())
-	for _, home := range homes {
-		if home == "" {
-			return true
-		}
-	}
-	return false
 }
 
 // mergeDiscoveredNativeMap records direct and base-slug mappings deterministically.
@@ -641,7 +652,7 @@ func resolveNativeModel(model string, cfg Config) string {
 		return ""
 	}
 
-	_, nativeByID, _ := loadCatalog(cfg)
+	_, nativeByID, _ := loadCatalog(cfg, skipBusyACP)
 
 	if native, ok := nativeByID[cleanModel]; ok && native != "" {
 		return native
@@ -658,9 +669,9 @@ func ModelsForAccount(metadata map[string]any) ([]Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	models, _, ok := loadCatalog(cfg)
-	if !ok {
-		return nil, modelDiscoveryError()
+	models, _, err := loadCatalog(cfg, waitForACPSlot)
+	if err != nil {
+		return nil, err
 	}
 	ReconcileAccounts()
 	return cloneModels(models), nil

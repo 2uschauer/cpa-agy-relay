@@ -5,11 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -33,6 +31,7 @@ type mcpTurn struct {
 	home          string
 	account       string // SessionHome fingerprint shared by credential aliases.
 	bridge        *mcpBridge
+	handoff       *acpClient // A replay holds the original lease until run takes it.
 	text          chan string
 	done          chan struct{}
 	result        agyResult
@@ -185,7 +184,10 @@ func (t *mcpTurn) next(ctx context.Context, trace *mcpTrace, messages []chatMess
 // routeMCP decides the transport before either path can emit output or start a turn.
 func (p *acpPlan) routeMCP(req Request) error {
 	chat := &p.chatReq
-	results, err := mcpContinuation(chat.Messages)
+	// A status item is new context. Locate the pending batch immediately
+	// before it, then replay the entire input using the existing slot.
+	end := mcpResultEnd(chat.Messages)
+	results, err := mcpContinuation(chat.Messages[:end])
 	if err != nil {
 		return err
 	}
@@ -216,11 +218,15 @@ func (p *acpPlan) routeMCP(req Request) error {
 	if err != nil {
 		return err
 	}
-	last := len(chat.Messages) - len(results) - 1
+	last := end - len(results) - 1
 	if last >= 0 && (chat.Messages[last].Role != "assistant" || convKey("", nil, chat.Messages[:last+1]) != w.history) {
 		return NewError(CodeRequestScoped, "MCP result does not match the original assistant calls and history", 409)
 	}
-	changed := chat.cacheScope() != w.turn.directives
+	hasStatus := end != len(chat.Messages)
+	if hasStatus && (last < 1 || !suppliedTools) {
+		return NewError(CodeRequestScoped, "MCP replay with command status requires original history and tool definitions", http.StatusConflict)
+	}
+	changed := hasStatus || chat.cacheScope() != w.turn.directives
 	if suppliedTools && (!reflect.DeepEqual(catalog, w.turn.bridge.catalog) || !reflect.DeepEqual(chat.identities, w.turn.identities)) {
 		changed = true
 	}
@@ -239,13 +245,22 @@ func (p *acpPlan) routeMCP(req Request) error {
 	if _, err := p.ensureFull(); err != nil {
 		return err
 	}
-	return p.reserveNative(req, id)
+	return p.reserveNative(req, w)
 }
 
-func (p *acpPlan) reserveNative(req Request, replaceID string) error {
+func (p *acpPlan) reserveNative(req Request, previous *mcpWaiter) error {
 	// This lifetime spans multiple HTTP requests while the client runs tools.
 	cfg, opts, chat := p.cfg, p.opts, p.chatReq
-	life, cancel := context.WithTimeout(context.Background(), requestTimeout(cfg))
+	deadline := time.Now().Add(requestTimeout(cfg))
+	if previous != nil {
+		// A status update or tool catalog change transfers the original
+		// chain's time budget. Cancelling its old prompt must not cancel
+		// the replacement, so copy the deadline without inheriting its context.
+		if end, ok := previous.turn.ctx.Deadline(); ok && end.Before(deadline) {
+			deadline = end
+		}
+	}
+	life, cancel := context.WithDeadline(context.Background(), deadline)
 	t := &mcpTurn{
 		identities: chat.identities, directives: chat.cacheScope(),
 		authID: req.AuthID, home: cfg.AccountHome, scope: mcpScope(req, cfg, opts),
@@ -254,10 +269,10 @@ func (p *acpPlan) reserveNative(req Request, replaceID string) error {
 		ctx:           life, cancel: cancel, text: make(chan string), done: make(chan struct{}),
 	}
 	var err error
-	if replaceID == "" {
+	if previous == nil {
 		err = mcpTurns.start(t, cfg)
 	} else {
-		err = mcpTurns.replace(replaceID, t)
+		err = mcpTurns.replace(previous.call.calls[0].ID, t)
 	}
 	if err != nil {
 		cancel()
@@ -310,7 +325,7 @@ func (p *acpPlan) executeNativeMCP(
 	trace.tier = p.nativeCatalog.tier
 	// Capacity rejection must not consume a single-use history checkpoint.
 	if p.reservedNative == nil {
-		if err := p.reserveNative(req, ""); err != nil {
+		if err := p.reserveNative(req, nil); err != nil {
 			return agyResult{}, err
 		}
 	}
@@ -333,6 +348,7 @@ func (p *acpPlan) executeNativeMCP(
 			follow.nativeContext += notice
 			blocks, p.mediaRefs, err = buildACPBlocks(follow, attempt, cfg)
 		} else {
+			checkpoint.discard()
 			release()
 			release = nil
 		}
@@ -370,6 +386,9 @@ func (p *acpPlan) executeNativeMCP(
 			defer release()
 		}
 		t.result, t.err = t.run(cfg, attempt, blocks, catalog, ready, pages)
+		if release != nil && t.err != errACPBusy {
+			checkpoint.discard()
+		}
 		if t.bridge != nil || opts.ConversationID != "" || life.Err() != nil || ctx.Err() != nil {
 			return
 		}
@@ -441,25 +460,39 @@ func (b *mcpBridge) waitForCatalog(c *acpClient, timeout time.Duration) error {
 	}
 }
 
+func (t *mcpTurn) acquire(cfg Config) (*acpClient, error) {
+	if c := t.handoff; c != nil {
+		t.handoff = nil
+		if livePooledACP(cfg) == c {
+			return c, nil
+		}
+		// Closing the previous session may have retired its resident.
+		releaseACP(c)
+	}
+	return acquireACP(t.ctx, cfg)
+}
+
 func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, catalog mcpCatalog, ready chan<- struct{}, restored *mcpPages) (agyResult, error) {
-	// A failed attempt may already have called tools/list. Isolate its
-	// credentials, permissions and readiness signal from the next process.
+	c, err := t.acquire(cfg)
+	if err != nil {
+		return agyResult{}, err
+	}
+	defer releaseACP(c)
+	if c.hub == nil || !c.httpMCP {
+		return agyResult{}, NewError(CodeRequestScoped, "Native tools require agy with ACP HTTP MCP and session/close support (tested with 1.5.31) and a relay built with mcp_embed.", http.StatusServiceUnavailable)
+	}
 	ctx, stop := context.WithCancel(t.ctx)
-	defer stop()
-	bridge, err := newMCPBridge(ctx, t.cancel, catalog, restored)
-	if err != nil {
-		return agyResult{}, err
-	}
-	defer os.RemoveAll(bridge.dir)
-	defer bridge.pages.close()
-	c, err := startACP(ctx, cfg, "", bridge)
-	if err != nil {
-		return agyResult{}, err
-	}
+	bridge := newMCPBridge(ctx, t.cancel, c, catalog, restored)
 	var release func()
+	var opened string
 	defer func() {
-		c.shutdown(errors.New("native MCP turn ended"))
-		untrackTempACP(c)
+		c.deactivateBridge(bridge)
+		stop()
+		c.hub.unregister(bridge)
+		bridge.pages.close()
+		if opened != "" {
+			c.closeSession(opened)
+		}
 		if release != nil {
 			release()
 		}
@@ -480,9 +513,13 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 			cached.client.closeSession(cached.sessionID)
 		}
 	}
-	info, err := c.openSession(t.ctx, bridge.dir, opts.ConversationID)
+	info, err := c.openWithTools(t.ctx, c.guardDir, opts.ConversationID, bridge)
 	if err != nil {
-		return agyResult{}, c.modelSetupError(err)
+		err = c.modelSetupError(err)
+		if isModelDiscoveryError(err) {
+			retireColdACP(c)
+		}
+		return agyResult{}, err
 	}
 	sid := info.SessionID
 	if opts.ConversationID == "" {
@@ -491,17 +528,22 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 			return agyResult{}, err
 		}
 	}
+	opened = sid
 	err = setACPModel(t.ctx, c, info, opts)
 	if err == nil {
 		err = bridge.waitForCatalog(c, 20*time.Second)
 	}
 	// A failed poll also invalidates an otherwise plausible "model not found".
 	// Preserve explicit authentication, quota and permission failures.
-	if (err == nil || AsError(err).Code == errorCodeModelNotFound) && bridge.modelPollFailed(c.stderr.String()) {
+	if (err == nil || AsError(err).Code == errorCodeModelNotFound) && len(catalog.tools) > 0 && c.modelPollFailed() {
 		log.Printf("cpa-agy-relay: AGY model catalog poll failed during native MCP startup")
+		retireResident(c)
 		return agyResult{}, modelDiscoveryError()
 	}
 	if err != nil {
+		if isModelDiscoveryError(err) {
+			retireColdACP(c)
+		}
 		return agyResult{}, err
 	}
 	// From here on even a seed may reach the model. Never replay this turn.
@@ -509,7 +551,7 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 	t.bridge = bridge
 	close(ready)
 	if !c.supportsTurnUsage {
-		t.usage = startMCPUsage(cfg.AccountHome, sid, opts.ConversationID != "")
+		t.usage = startMCPUsage(cfg.AccountHome, sid, bridge.prefix(), opts.ConversationID != "")
 		t.usage.reader = catalog.reader
 	}
 	blocks, err = prepareACPText(t.ctx, c, sid, blocks, cfg, &t.prompt)
@@ -522,8 +564,10 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 	if c.supportsTurnUsage {
 		t.usage.live = sink
 	}
-	t.bridge.active.Store(true)
-	defer t.bridge.active.Store(false)
+	if err := c.activateBridge(sid, bridge); err != nil {
+		return agyResult{}, err
+	}
+	defer bridge.active.Store(false)
 	result, err, _ := runACPTurn(t.ctx, c, sid, sink, blocks, func(text string) error {
 		select {
 		case t.text <- text:

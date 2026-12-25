@@ -21,6 +21,7 @@ type Config struct {
 	Sandbox                    bool
 	DefaultReasoningEffort     string
 	LimitsTracking             bool
+	LimitsManagementOnly       bool
 	LimitsRefreshInterval      string
 	EnforceLimits              bool
 	AccountsDir                string
@@ -29,6 +30,10 @@ type Config struct {
 	MaxPromptAction            string
 	StreamKeepaliveInterval    string
 	ACPToolTransport           string
+	ACPMaxProcesses            int
+	ACPRecycleAfterSessions    int
+	ACPIdleTimeout             string
+	ACPProcessWaitTimeout      string
 	MCPBatch                   bool
 	MCPResultTimeout           string
 	MCPMaxConcurrent           int
@@ -49,19 +54,27 @@ func DefaultConfig() Config {
 		MaxPromptAction:         PromptActionSplit,
 		StreamKeepaliveInterval: defaultStreamKeepalive,
 		ACPToolTransport:        "mcp",
+		ACPMaxProcesses:         defaultACPMaxProcesses,
+		ACPRecycleAfterSessions: defaultACPRecycleAfterSessions,
+		ACPIdleTimeout:          defaultACPIdleTimeout,
+		ACPProcessWaitTimeout:   defaultACPProcessWaitTimeout,
 		MCPResultTimeout:        defaultMCPResultTimeout,
 		MCPMaxConcurrent:        defaultMCPMaxConcurrent,
 	}
 }
 
 const (
-	PromptActionSplit       = "split"
-	PromptActionError       = "error"
-	defaultMaxPromptBytes   = 150000
-	defaultStreamKeepalive  = "15s"
-	defaultMCPResultTimeout = "5m"
-	defaultMCPMaxConcurrent = 4
-	minStreamKeepalive      = 15 * time.Second
+	PromptActionSplit              = "split"
+	PromptActionError              = "error"
+	defaultMaxPromptBytes          = 150000
+	defaultStreamKeepalive         = "15s"
+	defaultACPMaxProcesses         = 1
+	defaultACPRecycleAfterSessions = 64
+	defaultACPIdleTimeout          = "5m"
+	defaultACPProcessWaitTimeout   = "5s"
+	defaultMCPResultTimeout        = "5m"
+	defaultMCPMaxConcurrent        = 4
+	minStreamKeepalive             = 15 * time.Second
 )
 
 // acpSettingsChanged reports a change that running resident agy processes cannot pick up.
@@ -82,6 +95,9 @@ func SetConfig(cfg Config) {
 	var detached []*acpClient
 	if acpSettingsChanged(old, cfg) {
 		detached = detachACPGeneration()
+	}
+	if old.ACPIdleTimeout != cfg.ACPIdleTimeout || old.ACPMaxProcesses != cfg.ACPMaxProcesses || old.ACPRecycleAfterSessions != cfg.ACPRecycleAfterSessions {
+		detached = append(detached, resizeACP(cfg)...)
 	}
 	configState.Unlock()
 	if len(detached) > 0 {
@@ -348,13 +364,18 @@ func ParseConfig(raw []byte) (Config, error) {
 				return Config{}, fmt.Errorf("line %d: %w", lineNo+1, err)
 			}
 			cfg.Workdir = cleaned
-		case "request_timeout", "mcp_result_timeout":
+		case "request_timeout", "mcp_result_timeout", "acp_idle_timeout", "acp_process_wait_timeout":
 			if d, err := time.ParseDuration(value); err != nil || d <= 0 {
 				return Config{}, fmt.Errorf("line %d: %s must be a positive duration, got %q", lineNo+1, key, value)
 			}
-			if key == "mcp_result_timeout" {
+			switch key {
+			case "acp_idle_timeout":
+				cfg.ACPIdleTimeout = value
+			case "acp_process_wait_timeout":
+				cfg.ACPProcessWaitTimeout = value
+			case "mcp_result_timeout":
 				cfg.MCPResultTimeout = value
-			} else {
+			default:
 				cfg.RequestTimeout = value
 			}
 		case "dangerously_skip_permissions":
@@ -381,6 +402,12 @@ func ParseConfig(raw []byte) (Config, error) {
 				return Config{}, fmt.Errorf("line %d: limits_tracking must be true or false", lineNo+1)
 			}
 			cfg.LimitsTracking = parsed
+		case "limits_management_only":
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("line %d: limits_management_only must be true or false", lineNo+1)
+			}
+			cfg.LimitsManagementOnly = parsed
 		case "limits_refresh_interval":
 			d, err := time.ParseDuration(value)
 			if err != nil || d < 10*time.Second {
@@ -417,18 +444,23 @@ func ParseConfig(raw []byte) (Config, error) {
 			} else {
 				cfg.StreamKeepaliveInterval = value
 			}
-		case "mcp_max_concurrent", "mcp_max_concurrent_per_account":
+		case "mcp_max_concurrent", "mcp_max_concurrent_per_account", "acp_max_processes", "acp_recycle_after_sessions":
 			limit, err := strconv.Atoi(value)
 			minimum := 0
-			if key == "mcp_max_concurrent" {
+			if key == "mcp_max_concurrent" || key == "acp_max_processes" {
 				minimum = 1
 			}
 			if err != nil || limit < minimum {
 				return Config{}, fmt.Errorf("line %d: %s must be an integer >= %d", lineNo+1, key, minimum)
 			}
-			if key == "mcp_max_concurrent" {
+			switch key {
+			case "acp_max_processes":
+				cfg.ACPMaxProcesses = limit
+			case "acp_recycle_after_sessions":
+				cfg.ACPRecycleAfterSessions = limit
+			case "mcp_max_concurrent":
 				cfg.MCPMaxConcurrent = limit
-			} else {
+			default:
 				cfg.MCPMaxConcurrentPerAccount = limit
 			}
 		case "mcp_batch":
@@ -453,6 +485,9 @@ func ParseConfig(raw []byte) (Config, error) {
 		}
 	}
 
+	if cfg.LimitsManagementOnly && cfg.EnforceLimits {
+		return Config{}, fmt.Errorf("limits_management_only and enforce_limits cannot both be enabled")
+	}
 	if err := ValidateBinaryPath(cfg.BinaryPath); err != nil {
 		return Config{}, err
 	}

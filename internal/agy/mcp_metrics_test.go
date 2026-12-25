@@ -2,6 +2,7 @@ package agy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/mcpgate"
 )
 
 func mcpMeasurementValues(t *testing.T, measurements []UsageMeasurement) map[string]int64 {
@@ -55,15 +58,15 @@ func TestMCPStageTiming(t *testing.T) {
 }
 
 func TestMCPGateEvidence(t *testing.T) {
-	b := &mcpBridge{catalog: mcpCatalog{names: map[string]string{"lookup": "lookup", "other": "other"}}}
+	b := &mcpBridge{ctx: context.Background(), name: "ide-tools", sid: "sid", catalog: mcpCatalog{names: map[string]string{"lookup": "lookup", "other": "other"}}}
 	b.active.Store(true)
-	denied := json.RawMessage(`{"stepIdx":7,"toolCall":{"id":"one","name":"read_file"}}`)
+	denied := mcpgate.Hook{ConversationID: "sid", Step: 7, ToolCall: mcpgate.Tool{ID: "one", Name: "read_file"}}
 	b.observeGate(denied)
 	b.observeGate(denied)
 	if b.denied.Load() != 1 {
 		t.Fatal("duplicate hook counted twice")
 	}
-	allowed := json.RawMessage(`{"stepIdx":8,"toolCall":{"id":"two","name":"mcp_ide-tools_lookup"}}`)
+	allowed := mcpgate.Hook{ConversationID: "sid", Step: 8, ToolCall: mcpgate.Tool{ID: "two", Name: "mcp_ide-tools_lookup"}}
 	for _, tc := range []struct {
 		id, title, name string
 		want            int

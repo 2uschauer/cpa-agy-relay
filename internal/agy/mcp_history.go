@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// A completed native process is gone. Retain only a single-use fingerprint
+// A completed native session is closed. Retain only a single-use fingerprint
 // and the CLI's session reference, never a bridge, tool payload or transcript.
 // acpConvs protects these entries and the explicit session reservations.
 type mcpCheckpoint struct {
@@ -51,9 +51,10 @@ func reserveMCPCheckpoint(home, sid string, pages *mcpPages) *mcpCheckpoint {
 	if skip {
 		return nil
 	}
+	account := SessionHome(home)
 	acpConvs.Lock()
 	defer acpConvs.Unlock()
-	cp := &mcpCheckpoint{ref: sessionKey{home, sid}, created: time.Now(), sources: sources}
+	cp := &mcpCheckpoint{ref: sessionKey{account, sid}, created: time.Now(), sources: sources}
 	if len(acpConvs.native) >= acpConvMax {
 		var oldest *mcpCheckpoint
 		for _, prev := range acpConvs.native {
@@ -145,6 +146,7 @@ func (p *acpPlan) takeNative(req Request) (*mcpCheckpoint, func()) {
 	if !ok {
 		return nil, nil
 	}
+	account := SessionHome(p.cfg.AccountHome)
 	acpConvs.Lock()
 	defer acpConvs.Unlock()
 	for ref, cp := range acpConvs.native {
@@ -152,8 +154,9 @@ func (p *acpPlan) takeNative(req Request) (*mcpCheckpoint, func()) {
 			delete(acpConvs.native, ref)
 			continue
 		}
-		if cp.ready && ref.home == p.cfg.AccountHome && cp.key == key && acpConvs.busy[ref] == 0 {
-			delete(acpConvs.native, ref)
+		if cp.ready && ref.home == account && cp.key == key && acpConvs.busy[ref] == 0 {
+			// The busy claim excludes every other consumer. Only discard the
+			// reference after process admission so local backpressure is safe.
 			return cp, holdSessionLocked(ref)
 		}
 	}
@@ -233,7 +236,7 @@ func (cp *mcpCheckpoint) restorePages(messages []chatMessage, reader string) (*m
 			return nil, ""
 		}
 		if notice.Len() == 0 {
-			fmt.Fprintf(&notice, "Previous page IDs expired. Read resubmitted results with ide-tools/%s using these new IDs and byte offsets.\n", reader)
+			fmt.Fprintf(&notice, "Previous page IDs expired. Read resubmitted results with %s using these new IDs and byte offsets.\n", reader)
 		}
 		fmt.Fprintf(&notice, "Result starting with call %s: result_id=%s bytes=%d\n", messages[source.indexes[0]].ToolCallID, id, len(text))
 	}

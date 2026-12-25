@@ -132,12 +132,10 @@ func parseAgyUsageOutput(raw []byte) (Limits, error) {
 	return out.Command.Data, nil
 }
 
-func fetchAgyLimits(cfg Config) (Limits, error) {
+func fetchAgyLimits(ctx context.Context, cfg Config) (Limits, error) {
 	if err := ValidateBinaryPath(cfg.BinaryPath); err != nil {
 		return Limits{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
 	cfg.BinaryPath = ResolveBinaryPath(cfg.BinaryPath)
 	version, err := runQuotaCommand(ctx, cfg, "--version")
 	if err != nil {
@@ -219,6 +217,8 @@ type limitsRefresh struct {
 
 type limitsCache struct {
 	sync.Mutex
+	lifetime    context.Context
+	cancel      context.CancelFunc
 	binaryPath  string
 	current     limitsSnapshot
 	nextRefresh time.Time
@@ -247,7 +247,11 @@ func limitsCacheFor(cfg Config) *limitsCache {
 	defer limitsState.Unlock()
 	c := limitsState.byHome[cfg.AccountHome]
 	if c == nil || c.binaryPath != cfg.BinaryPath {
-		c = &limitsCache{binaryPath: cfg.BinaryPath}
+		if c != nil {
+			c.cancel()
+		}
+		lifetime, cancel := context.WithCancel(context.Background())
+		c = &limitsCache{binaryPath: cfg.BinaryPath, lifetime: lifetime, cancel: cancel}
 		limitsState.byHome[cfg.AccountHome] = c
 	}
 	return c
@@ -255,6 +259,9 @@ func limitsCacheFor(cfg Config) *limitsCache {
 
 func invalidateLimits() {
 	limitsState.Lock()
+	for _, c := range limitsState.byHome {
+		c.cancel()
+	}
 	limitsState.byHome = map[string]*limitsCache{}
 	limitsState.Unlock()
 }
@@ -340,6 +347,35 @@ func (c *limitsCache) store(cfg Config, limits Limits, err error, now time.Time)
 	}
 }
 
+// Account listing can query every HOME concurrently. On small hosts, bound
+// the entire version + usage pair, including its wait, to one 45s budget.
+var managementQuotaSlot = make(chan struct{}, 1)
+
+func (c *limitsCache) refresh(cfg Config) {
+	ctx, cancel := context.WithTimeout(c.lifetime, 45*time.Second)
+	defer cancel()
+	if cfg.LimitsManagementOnly {
+		select {
+		case managementQuotaSlot <- struct{}{}:
+			defer func() { <-managementQuotaSlot }()
+		case <-ctx.Done():
+			c.store(cfg, Limits{}, ctx.Err(), time.Now())
+			return
+		}
+	}
+	// Invalidation cancels all accounts under this lock. A released slot
+	// must not start the next HOME halfway through that operation.
+	limitsState.Lock()
+	err := ctx.Err()
+	limitsState.Unlock()
+	if err != nil {
+		c.store(cfg, Limits{}, err, time.Now())
+		return
+	}
+	limits, err := fetchLimitsFunc(ctx, cfg)
+	c.store(cfg, limits, err, time.Now())
+}
+
 // Every caller for this account joins the same CLI invocation. Only management
 // requests wait for it. Generation keeps using the last completed snapshot.
 func (c *limitsCache) lookup(cfg Config, force bool) (limitsSnapshot, *limitsRefresh) {
@@ -347,10 +383,7 @@ func (c *limitsCache) lookup(cfg Config, force bool) (limitsSnapshot, *limitsRef
 	defer c.Unlock()
 	if c.pending == nil && (force || !time.Now().Before(c.nextRefresh)) {
 		c.pending = &limitsRefresh{done: make(chan struct{})}
-		go func() {
-			limits, err := fetchLimitsFunc(cfg)
-			c.store(cfg, limits, err, time.Now())
-		}()
+		go c.refresh(cfg)
 	}
 	return c.current, c.pending
 }
@@ -370,7 +403,16 @@ func CurrentLimits(cfg Config, refresh bool) (*Limits, time.Time, error) {
 }
 
 func cachedLimits(cfg Config) limitsSnapshot {
-	snapshot, _ := limitsCacheFor(cfg).lookup(cfg, false)
+	cache := limitsCacheFor(cfg)
+	if cfg.LimitsManagementOnly {
+		cache.Lock()
+		defer cache.Unlock()
+		if !time.Now().Before(cache.nextRefresh) {
+			return limitsSnapshot{}
+		}
+		return cache.current
+	}
+	snapshot, _ := cache.lookup(cfg, false)
 	return snapshot
 }
 

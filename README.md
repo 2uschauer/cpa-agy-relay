@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 AgyRelay connects CLIProxyAPI (CPA) to Google Antigravity through the official `agy` executable. CPA registers the plugin as **`cpa-agy-relay`** and publishes models under **`agy-relay/`**, for example `agy-relay/gemini-4-neon`. The models available to each account come from its own CLI session.
 
-AgyRelay sends model requests through ACP. Ordinary requests can reuse a resident process. Client tools use native MCP by default, including large catalogs. Clients approve and execute each action. Optional batching can deliver several independent actions in a single response.
+AgyRelay sends model requests through ACP. Ordinary requests, native tool calls and model discovery share a resident `agy acp` process for each active account home. By default the plugin runs at most one resident across all homes. Client tools use native MCP by default, including large catalogs. Clients approve and execute each action. Optional batching can deliver several independent actions in a single response.
 
 CPA forwards `/v1/responses` requests to AgyRelay in OpenAI Responses format. Its built-in translators also let Chat Completions, Claude Messages and Gemini clients use the same executor. Each enabled `agy-relay` credential provides access to its signed-in account home. The official CLI handles Google sign-in and upstream requests.
 
@@ -35,7 +35,7 @@ cd cpa-agy-relay
 make build
 ```
 
-Copy the resulting `cpa-agy-relay.so` (Linux), `cpa-agy-relay.dylib` (macOS) or `cpa-agy-relay.dll` (Windows) into CPA's `plugins/` directory. The Makefile embeds a target-platform MCP relay inside the library. To produce a ZIP and checksum locally, run `make package`.
+Copy the resulting `cpa-agy-relay.so` (Linux), `cpa-agy-relay.dylib` (macOS) or `cpa-agy-relay.dll` (Windows) into CPA's `plugins/` directory. The Makefile embeds the target-platform permission helper inside the library. To produce a ZIP and checksum locally, run `make package`.
 
 ### Configuration
 
@@ -52,10 +52,15 @@ plugins:
       binary_path: "agy"
       workdir: "/absolute/path/to/your/project"
       request_timeout: "30m"
+      acp_max_processes: 1
+      acp_recycle_after_sessions: 64
+      acp_idle_timeout: "5m"
+      acp_process_wait_timeout: "5s"
       dangerously_skip_permissions: false
       sandbox: false
       reasoning_effort: "high" # optional default: low | medium | high | xhigh | max
       limits_tracking: true # track Antigravity usage limits through the installed CLI
+      limits_management_only: false # on small hosts, set to true to keep quota CLI commands out of chat
       limits_refresh_interval: "1m"
       enforce_limits: false # reject requests with 429 when the model's quota group is exhausted
 ```
@@ -204,11 +209,16 @@ Reasoning effort can be configured via:
 | `sandbox` | `false` | Adds Antigravity's `--sandbox` flag. |
 | `reasoning_effort` | empty | Default reasoning effort for ACP model selection (`low`, `medium`, `high`, `xhigh`, `max`). |
 | `limits_tracking` | `true` | Track account quota through the CLI (agy 1.1.11 or later). A lookup consumes no model tokens. |
+| `limits_management_only` | `false` | When enabled, only management and quota queries can refresh quota. Chat publishes fresh cached values only. Requires `enforce_limits` to be off. |
 | `limits_refresh_interval` | `1m` | Cache and retry interval for passive quota checks (minimum `10s`). A window reset or a quota error during generation triggers an earlier check on the next read. |
 | `enforce_limits` | `false` | Reject requests with HTTP 429 (`agy_quota_exhausted`, retryable) when the model's quota group is known to be exhausted, without starting `agy`. Off by default because paid plans may continue on AI credits after a limit is reached. |
 | `max_prompt_bytes` | `150000` | Byte threshold for the `error` action. Zero disables segmentation. Tool definitions in context must still fit in one block when segmentation is disabled. |
 | `max_prompt_action` | `split` | `split` accepts long prompts. `error` rejects prompts above the byte threshold with HTTP 413. Both segment accepted text over 112 KiB when the threshold is nonzero. |
 | `stream_keepalive_interval` | `15s` | Optional duration (minimum `15s`; `0s` disables) to emit no-op streaming content deltas (`""`) while waiting on `agy` after turn initialization, preventing idle client or reverse-proxy timeouts on long turns. |
+| `acp_max_processes` | `1` | Maximum concurrent `agy acp` residents across account homes in this plugin instance. Must be a positive integer. |
+| `acp_recycle_after_sessions` | `64` | Drain after this many successful session opens or restores. Use a nonnegative integer. Zero disables this threshold. |
+| `acp_idle_timeout` | `5m` | Retire a resident after this much time without active sessions or discovery. A pending client tool keeps it busy. |
+| `acp_process_wait_timeout` | `5s` | Maximum wait for a process slot before returning HTTP 503 `request_scoped` with `acp_busy`. Both durations must be positive. |
 | `acp_tool_transport` | `mcp` | Keep tool calls native at all catalog sizes. Select `prompt` for isolated text-based tool calling. |
 | `mcp_batch` | `false` | Offer up to eight independent actions per MCP request if the client explicitly sets `parallel_tool_calls: true`. |
 | `mcp_result_timeout` | `5m` | Maximum wait for one native client result or a whole batch, capped by the remaining `request_timeout`. Accepts positive durations such as `180s`. |
@@ -263,7 +273,9 @@ Antigravity groups models (for example *Gemini Models* and *Claude and GPT model
 
 Each `quota.fetch` requests a fresh report, including on page load. If the check fails, the CPA quota page shows an error. The AgyRelay accounts page labels any previous values with the last successful check time. In the plugin's management API, check `error` even on HTTP 200. On failure, `fetched_at` stays at the last success and expired windows have `remaining_fraction: null`. With no history, the limits endpoint returns HTTP 502.
 
-Concurrent checks for the same account share one CLI invocation. Chat requests refresh in the background and omit quota headers after a failed check. With `enforce_limits` enabled, a known exhausted window still applies until it resets.
+On a memory-constrained host, set `limits_management_only: true` with `limits_tracking: true`. Chat will never launch a quota helper and will omit quota headers when the cache is empty, stale or invalid. Opening the accounts page or querying quota can still launch `agy --version` followed by the usage command alongside ACP. Refreshes run one account at a time per plugin instance, with a 45-second deadline per account including queue time.
+
+Concurrent checks for the same account share one CLI invocation. By default, chat requests refresh in the background and omit quota headers after a failed check. With `enforce_limits` enabled, a known exhausted window still applies until it resets.
 
 Quota errors from `agy` during generation are returned as HTTP 429 with `retryable` set from Antigravity's own error report, so CLIProxyAPI can cool down and retry correctly. When `enforce_limits` rejects a request, the error also carries `retry_after_seconds` until the bucket resets, which CLIProxyAPI turns into a `Retry-After` header.
 
@@ -271,7 +283,7 @@ Malformed client payloads return `request_scoped` (HTTP 400) without a credentia
 
 If the catalog is empty, fails to load or contradicts the selection error, the plugin retries setup once for a new session before sending any prompt or tool result. If discovery still fails, it returns `agy_model_discovery_failed` (HTTP 503) with `retry_after_seconds: 5`. This retry never starts a new conversation for an explicit session ID.
 
-Native MCP also waits for a successful `tools/list` reply before starting stream keepalives or sending any prompt segment. A 20-second catalog timeout follows the same retry rule and returns `agy_mcp_catalog_unavailable` (HTTP 503) if it persists. When exposing client tools, the relay checks the current process's startup diagnostics for `Failed to poll FetchAvailableModels` even if model selection succeeded. AGY can still advertise models after this failure while omitting client tools. The CLI log is private to this attempt and removed with its temporary directory. ACP does not report the final tool list seen by the model.
+Native MCP also waits for a successful `tools/list` reply before starting stream keepalives or sending any prompt segment. A 20-second catalog timeout follows the same retry rule and returns `agy_mcp_catalog_unavailable` (HTTP 503) if it persists. When exposing client tools, the relay checks the current process's startup diagnostics for `Failed to poll FetchAvailableModels` even if model selection succeeded. AGY can still advertise models after this failure while omitting client tools. The relay checks startup diagnostics once per resident. The private log is removed with the process directory. ACP does not report the final tool list seen by the model.
 
 ### Multiple accounts
 
@@ -336,12 +348,12 @@ Things to know:
 - New chats follow your routing strategy. [Native resumes](#conversation-resumption) stay with the original account unless your client explicitly replays the chat on another account.
 - **Disable** keeps an auth record out of rotation without removing its sign-in, and retires its account-specific model registration. With no enabled `agy-relay` auth records, no `agy-relay/` models are registered. Disable the plugin to stop serving `agy-relay/` requests entirely.
 - **Remove** deletes the auth file but keeps the signed-in agy home. The plugin writes a `.cpa-agy-relay-auth-file-issued` marker inside each issued account home so `accounts_dir` will not recreate a panel-deleted auth file on restart or reload (remove the marker file if you want `accounts_dir` to re-import it).
-- The plugin discovers models through each enabled account’s ACP session and falls back to `agy models` if ACP discovery fails.
+- The plugin discovers models through each enabled account’s ACP session. It can use `agy models` after an upstream discovery failure. A cold account registration waits up to `acp_process_wait_timeout` for a slot. Busy accounts use their cached catalogs when available. A capacity miss never starts the fallback command or triggers upstream error backoff.
 - Each home has its own agy settings, MCP servers and plugins. The `workdir` is shared.
 
 ### Permission safety
 
-All forwarded ACP requests use a private process and session directory, disable default customizations and keep automatic approvals off. A pre-tool hook blocks local tools. Only active, registered ide-tools functions can receive one-time MCP approval. Prompt mode denies all native tools, including during format repair. Missing or changed hook configuration stops prompt delivery.
+Each resident uses a private working directory with default customizations and automatic approvals disabled. The pre-tool hook blocks local tools. One loopback HTTP listener serves the plugin. Every native turn gets a new server name, route, bearer token, tool catalog and page handles through the ACP session’s `mcpServers` parameter. The client cannot supply the listener address. The hook uses a separate process credential. Both the hook and ACP one-time approval check the session and the registered tool name. The HTTP handler also verifies the conversation metadata on each call. The relay removes the route when the turn ends. Prompt mode denies all native tools, including during format repair. Missing or changed hook configuration stops prompt delivery.
 
 These checks rely on the installed CLI honoring its hooks. Restrict access to the service and run it with minimal operating system privileges.
 
@@ -351,9 +363,15 @@ These checks rely on the installed CLI honoring its hooks. Restrict access to th
 
 The plugin uses `workdir` for media handling and session identity. Clients retain their own working directories and file access policies.
 
-### Latency
+### Process lifetime and account switching
 
-Ordinary ACP turns can reuse a resident process. A tool-enabled MCP turn starts a dedicated process and keeps it for that tool-call chain.
+A cold start is shared by callers with the same physical HOME, CLI and compatible settings. One resident can run multiple independent sessions at once. Three tool-enabled chats for one account normally use one process and three of the four default MCP slots. A follow-up can reopen the saved CLI session with a fresh tool catalog. During a handoff, the original prompt stays open. A result goes directly to its waiting call.
+
+Different Google logins need separate homes. With `acp_max_processes: 1`, a request for another account waits for the current resident to become idle. The relay reaps the old child before it starts the next one. A timeout yields `acp_busy` without rotating or cooling credentials. Set `acp_max_processes: 2` to allow two homes to run concurrently if the host has enough memory. The least recently used idle resident yields its slot first. Lowering the limit retires idle residents first. If the pool still exceeds its limit, new sessions wait while existing calls finish.
+
+Some CLI versions keep directory watchers after `session/close`. The relay counts successful `session/new`, `session/resume` and `session/load` operations, including discovery sessions. At the threshold it stops admitting new work to that resident. Already admitted sessions and tool handoffs can take it past the threshold. Once they finish, the relay reaps the process. The next request starts a fresh one. Returning a tool result to its waiting prompt does not increment the counter.
+
+The cap counts ACP children started by this plugin instance. Login, quota, version and fallback model-list commands and the short-lived permission helper can appear separately. A shared process can still consume significant memory for long histories and media. Limit active chains separately. A process failure interrupts all its active sessions and invalidates their pending calls. No delivered client action is automatically replayed. A normal cancellation closes just its session. If the CLI cannot confirm closure, the relay retires that resident after its other sessions finish.
 
 ## Why this approach?
 
@@ -369,7 +387,7 @@ make smoke
 
 ### Native client tools
 
-Native MCP is the default and has been tested with agy 1.5.20. To always use prompt transport, select `prompt` in the plugin settings or use the following CPA configuration.
+Native MCP is the default. It requires ACP HTTP MCP, `session/close`, the CLI conversation metadata and the embedded guard. This path has been tested with agy 1.5.31 and 1.6.4 against a loopback model. Missing handshake capabilities cause a request-scoped HTTP 503 before the prompt. To always use prompt transport, select `prompt` in the plugin settings or use the following CPA configuration.
 
 ```yaml
 plugins:
@@ -396,11 +414,11 @@ On hosts supporting `usage_measurements`, each successful native MCP request car
 
 `mcp.builtin_denied` counts blocked non-client tools. The hook suggests using the matching client function. It sends only the step, call ID and tool name to the authenticated local bridge. Timing measurements cover request preparation (`mcp.prepare_ms`), claiming the pending call (`mcp.resume_ms`), writing the result (`mcp.write_ms`), waiting for the next tool or final answer (`mcp.wait_ms`) and finishing the response (`mcp.emit_ms`). When a write timestamp is unavailable, the wait includes the write. `mcp.first_frame_ms` measures time to the first successful stream callback, including a possible keepalive, and overlaps the other stages.
 
-AGY 1.5.31 delivered ordinary MCP calls one at a time even with `parallel_tool_calls=true`. The relay forwards those calls immediately. The following optional macOS or Linux probe uses system Python 3, a temporary home, a dummy key and a loopback model. Only the probe holds the first result for 1.2 seconds.
+AGY 1.5.31 delivered ordinary MCP calls one at a time even with `parallel_tool_calls=true`. The relay forwards those calls immediately. The following optional macOS or Linux probe uses system Python 3, a temporary home, a dummy key and a loopback model. Only the batch probe holds the first result for 1.2 seconds. The resident probe checks one real CLI PID across three simultaneous tool sessions, model discovery, text, cancellation and another question.
 
 ```sh
 make mcp-relay
-AGY_MCP_PROBE_BIN="$(command -v agy)" go test -tags 'mcp_embed mcp_probe' -run '^TestMCP(Batch|Page)Delivery$' -count=1 -v -timeout 90s ./internal/agy
+AGY_MCP_PROBE_BIN="$(command -v agy)" go test -tags 'mcp_embed mcp_probe' -run '^TestMCP(Batch|Page|Resident|Account)Delivery$' -count=1 -v -timeout 90s ./internal/agy
 ```
 
 ### Large catalogs and optional batches
@@ -426,13 +444,13 @@ AGY_LIVE_CANARY=1 go test -tags 'mcp_embed integration' -run '^TestMCPUpstreamCa
 
 When agy calls a tool, CPA returns a client tool call with a unique ID. Send the result with that ID through the usual Responses or Chat Completions API. The client executes the tool under its own permissions. The server keeps the original agy prompt open for the result. A chain can call several tools in succession. Each handoff waits up to `mcp_result_timeout` (default 5 minutes) for approval, execution and any client context compaction. The entire chain stays within `request_timeout`.
 
-If compaction drops the original call ID, a summary cannot resume that pending call. The relay never guesses which pending action a summary describes. Expired and already answered calls return HTTP 409. A changed tool catalog can be replayed from the supplied transcript. When the answer finishes, the dedicated process exits. A new tool-enabled user turn pays its startup cost again.
+If compaction drops the original call ID, a summary cannot resume that pending call. The relay never guesses which pending action a summary describes. Expired and already answered calls return HTTP 409. A changed catalog or a trailing Codex `<command_sessions>` developer message requires a fresh logical session. The relay validates ownership, history and the complete batch before transferring the original slot and remaining time budget. It replays the supplied history with the tool output and status in order. Status replay requires the original tools. At turn end the relay closes the ACP session, drops the route and releases the slot. The resident stays available until it reaches its recycle threshold, times out while idle or yields its slot to another account.
 
 ### Native MCP concurrency and account isolation
 
 The default limit is four live chains per plugin process. For example, set `mcp_max_concurrent: 4` and `mcp_max_concurrent_per_account: 3` to prevent a single account from occupying all four slots. Credentials pointing to the same physical HOME share a login and a limit. This includes symlinks and the process HOME. The plugin warns once per changed duplicate count using a short fingerprint and leaves credentials intact. Give independent logins separate directories.
 
-A new chain reserves a slot before claiming reusable history and keeps it through client approval until the worker exits. Result handoffs and catalog replacements retain the existing slot. Lowering limits leaves active chains running. Counters live in memory within each plugin process.
+A new chain reserves a slot before claiming reusable history and keeps it through client approval until the turn finishes. Result handoffs and catalog replacements retain the existing slot. Lowering limits leaves active chains running. Counters live in memory within each plugin process.
 
 With a per-account limit, CPA hosts supporting `ExcludeCandidates` can skip busy homes for new tool requests using their usual selection policy. Bound sessions and pending tools keep their owner. The executor rechecks capacity and returns HTTP 503 with code `request_scoped` and a message starting with `mcp_busy` when full. This keeps CPA from retrying on another credential or cooling an account. Retry with the same history after a slot opens.
 
@@ -442,7 +460,7 @@ AGY 1.5.31 replaces text over 10,240 bytes with a preview and a server file path
 
 Each live bridge holds up to 8 MiB of result text in memory. IDs expire after five minutes or at turn end. New entries evict the oldest first. A single result above the cap gets an explicit truncation notice and no reader ID. CPA receives `mcp.result_bytes`, `mcp.result_paged`, `mcp.result_truncated`, `mcp.result_evicted`, `mcp.result_page_reads` and `mcp.result_page_errors` when nonzero. The first counts text bytes, the next three count results and the last two count local reads. Page reads stay inside the MCP bridge.
 
-For stateless follow-ups the new process can resume a completed CLI session and send only new user messages with current instructions. The plugin keeps up to 256 single-use session references, history fingerprints and page positions for 30 minutes. Reuse requires matching account, client credentials, model, instructions, tools, parallel call settings and submitted history. New page IDs are built from the matching text the client supplied again. A history miss, unsupported page reconstruction or missing CLI session falls back to a full prompt before generation. Explicit session IDs keep their existing semantics.
+For stateless follow-ups a resident can resume a completed CLI session and send only new user messages with current instructions. The plugin keeps up to 256 single-use session references, history fingerprints and page positions for 30 minutes. Reuse requires matching account, client credentials, model, instructions, tools, parallel call settings and submitted history. New page IDs are built from the matching text the client supplied again. A history miss, unsupported page reconstruction or missing CLI session falls back to a full prompt before generation. Explicit session IDs keep their existing semantics.
 
 CPA receives `acp.history_reused` in messages. Valid ACP context samples supply `acp.context_used`, `acp.context_size` in tokens and `acp.context_usage_bps` in basis points (7,500 means 75%). These snapshots can decrease after compaction. They do not affect billing or trigger compaction. The loopback page probe checks the middle of a 128 KiB result and a subsequent session resume.
 

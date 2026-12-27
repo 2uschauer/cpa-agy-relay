@@ -306,33 +306,46 @@ def main() -> int:
         assert event["type"] == "response.completed" and event["response"]["object"] == "response"
         assert event["response"]["output"] == [dict(openai_payload["output"][0], id=event["response"]["output"][0]["id"])]
 
-        # Go returns stream headers immediately, then calls the C host for chunks and closure.
-        for stream_id in ("accept", "reject"):
+        # CPA can finalize usage as soon as it receives the terminal event.
+        def run_stream(stream_id, request):
             rc, stream = call("executor.execute_stream", {
-                "Model": response_request["model"],
-                "Payload": base64.b64encode(json.dumps(response_request).encode()).decode(),
+                "Model": request["model"],
+                "Payload": base64.b64encode(json.dumps(dict(request, stream=True)).encode()).decode(),
                 "stream_id": stream_id,
             })
             assert rc == 0 and stream["result"]["headers"]["Content-Type"] == ["text/event-stream"], stream
-            chunks = []
+            frames = []
+            measurements = None
             while True:
                 method, event = events.get(timeout=10)
                 assert event["stream_id"] == stream_id, event
                 if method == b"host.stream.close":
-                    break
+                    if stream_id == "reject":
+                        assert len(frames) == 1 and frames[0]["type"] == "response.created" and measurements is None
+                        assert event["error_detail"]["message"] == "closed: stream closed", event
+                        return
+                    assert not event.get("error") and "usage_measurements" not in event, event
+                    assert measurements and frames[-1]["type"] == "response.completed"
+                    assert frames[-1]["response"]["usage"] == openai_payload["usage"]
+                    return frames, measurements
                 assert method == b"host.stream.emit", method
-                chunks.append(base64.b64decode(event["payload"]))
-            if stream_id == "accept":
-                assert not event.get("error"), event
-                assert event["usage_measurements"] == execution["result"]["usage_measurements"]
-                frames = [json.loads(frame.split(b"data: ", 1)[1]) for frame in chunks]
-                assert [e["sequence_number"] for e in frames] == list(range(len(frames))), frames
-                assert frames[0]["type"] == "response.created" and frames[-1]["type"] == "response.completed"
-                assert "".join(e["delta"] for e in frames if e["type"] == "response.output_text.delta") == content
-                assert frames[-1]["response"]["output"][0]["content"][0]["text"] == content
-                assert frames[-1]["response"]["usage"] == openai_payload["usage"]
-            else:
-                assert event["error_detail"]["message"] == "closed: stream closed", event
+                assert measurements is None, "unexpected frame after response.completed"
+                frame = base64.b64decode(event["payload"])
+                assert b"usage_measurements" not in frame and b"acp.prompt_" not in frame
+                frames.append(json.loads(frame.split(b"data: ", 1)[1]))
+                if frames[-1]["type"] == "response.completed":
+                    measurements = event.get("usage_measurements")
+                    assert measurements, "terminal callback missing usage measurements"
+                else:
+                    assert "usage_measurements" not in event, event
+
+        frames, measurements = run_stream("accept", response_request)
+        assert measurements == execution["result"]["usage_measurements"]
+        assert [e["sequence_number"] for e in frames] == list(range(len(frames))), frames
+        assert frames[0]["type"] == "response.created"
+        assert "".join(e["delta"] for e in frames if e["type"] == "response.output_text.delta") == content
+        assert frames[-1]["response"]["output"][0]["content"][0]["text"] == content
+        run_stream("reject", response_request)
 
         # Prefix metrics stay in the host envelope, even on a pre-stream failure.
         long_input = "x" * (120 * 1024)
@@ -344,6 +357,10 @@ def main() -> int:
         assert metrics["acp.prompt_parts"] == 2 and metrics["acp.prompt_bytes"] > len(long_input), metrics
         assert metrics["acp.seed_ms"] >= 150 and metrics["acp.seed_failures"] == 0, metrics
         assert json.loads(base64.b64decode(seeded["result"]["Payload"]))["usage"] == openai_payload["usage"]
+        _, measurements = run_stream("seeded", dict(response_request, input=long_input))
+        streamed = {m["name"]: m["value"] for m in measurements}
+        assert streamed["acp.prompt_parts"] == 2 and streamed["acp.prompt_bytes"] == metrics["acp.prompt_bytes"]
+        assert streamed["acp.seed_ms"] >= 150 and streamed["acp.seed_failures"] == 0, streamed
         old_home = root / "old-agent"
         old_home.mkdir()
         (old_home / "old-version").touch()

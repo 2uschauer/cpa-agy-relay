@@ -167,9 +167,10 @@ type executorHTTPResponse struct {
 }
 
 type streamEmitRequest struct {
-	StreamID string `json:"stream_id"`
-	Payload  []byte `json:"payload,omitempty"`
-	Error    string `json:"error,omitempty"`
+	StreamID          string                 `json:"stream_id"`
+	Payload           []byte                 `json:"payload,omitempty"`
+	Error             string                 `json:"error,omitempty"`
+	UsageMeasurements []agy.UsageMeasurement `json:"usage_measurements,omitempty"`
 }
 
 type streamCloseRequest struct {
@@ -286,7 +287,10 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 		if err := json.Unmarshal(request, &req); err != nil {
 			return nil, agy.NewError("invalid_request", "could not decode streaming executor request: "+err.Error(), 400)
 		}
-		resp, err := agy.StartStream(req, agy.StreamOutput{Emit: host.emitChunk, Close: host.closeStream, CloseWithUsage: host.closeWithUsage})
+		resp, err := agy.StartStream(req, agy.StreamOutput{
+			Emit: host.emitChunk, EmitWithUsage: host.emitWithUsage,
+			Close: host.closeStream, CloseWithUsage: host.closeWithUsage,
+		})
 		if err != nil {
 			return nil, err
 		}

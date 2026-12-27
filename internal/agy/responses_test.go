@@ -1,8 +1,10 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +93,7 @@ func TestResponseOutputSchema(t *testing.T) {
 
 func TestResponsesStreamLifecycle(t *testing.T) {
 	for _, format := range []string{"openai-response", "codex"} {
+		start := time.Now()
 		var events []responseObject
 		closed := 0
 		started := make(chan struct{}, 1)
@@ -118,6 +121,18 @@ func TestResponsesStreamLifecycle(t *testing.T) {
 			}
 			closed++
 		}}}
+		var metrics map[string]int64
+		req.output.EmitWithUsage = func(id string, p []byte, usage []UsageMeasurement) error {
+			if err := req.output.Emit(id, p); err != nil {
+				return err
+			}
+			if metrics != nil || events[len(events)-1]["type"] != "response.completed" || strings.Contains(string(p), "mcp.") {
+				return errors.New("expected measurements only on the terminal host callback")
+			}
+			metrics = mcpMeasurementValues(t, usage)
+			return nil
+		}
+		req.output.CloseWithUsage = func(string, error, []UsageMeasurement) { t.Error("duplicate measurements at close") }
 		out := newResponseStream(req, "")
 		out.startKeepalive(time.Millisecond, nil)
 		select {
@@ -131,8 +146,14 @@ func TestResponsesStreamLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := agyResult{nativeMCP: true, Response: "test call", ConversationID: "conv", toolCalls: []toolcall.Call{{ID: "call_x", Function: toolcall.Function{Name: "lookup", Arguments: "{}"}}}, Usage: agyUsage{InputTokens: 4, CacheReadTokens: 2, ThinkingTokens: 1, OutputTokens: 2, TotalTokens: 6}}
+		r.trace = &mcpTrace{state: usageReported, start: start, planned: start, arrived: time.Now()}
+		r.window = &acpWindow{used: 10, size: 100}
+		r.historyReused = 4
 		if err := out.finish(r); err != nil {
 			t.Fatal(err)
+		}
+		if _, ok := metrics["mcp.first_frame_ms"]; !ok || metrics["mcp.reported"] != 1 || metrics["acp.context_used"] != 10 || metrics["acp.history_reused"] != 4 {
+			t.Fatalf("%s terminal measurements: %v", format, metrics)
 		}
 		if closed != 1 || events[0]["type"] != "response.created" || events[len(events)-1]["type"] != "response.completed" {
 			t.Fatalf("unexpected lifecycle: %+v", events)
@@ -157,6 +178,76 @@ func TestResponsesStreamLifecycle(t *testing.T) {
 		if deltas != "test call" || items[1].(map[string]any)["call_id"] != "call_x" {
 			t.Fatal("incomplete stream")
 		}
+	}
+}
+
+func TestStreamMeasurementsOnEarlyExit(t *testing.T) {
+	rejected := errors.New("terminal event rejected")
+	prompt := acpPromptStats{parts: 2, bytes: 120 << 10}
+	for _, tc := range []struct {
+		name, format, terminal string
+		beforeFirst            bool
+		emitErr, closeErr      error
+	}{
+		{name: "limit", terminal: "response.incomplete"},
+		{name: "native failure", terminal: "response.failed"},
+		{name: "translated failure", format: "codex", closeErr: context.Canceled},
+		{name: "before first frame", beforeFirst: true, closeErr: context.Canceled},
+		{name: "rejected completion", terminal: "response.completed", emitErr: rejected, closeErr: rejected},
+		{name: "rejected failure", terminal: "response.failed", emitErr: rejected, closeErr: rejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var closed bool
+			var terminal string
+			var accepted []UsageMeasurement
+			closeStream := func(_ string, err error, usage []UsageMeasurement) {
+				if closed || !errors.Is(err, tc.closeErr) {
+					t.Errorf("already closed=%t, close error %v, want %v", closed, err, tc.closeErr)
+				}
+				closed = true
+				accepted = append(accepted, usage...)
+			}
+			out := newResponseStream(Request{Format: tc.format, output: StreamOutput{
+				Emit: func(_ string, frame []byte) error {
+					if tc.beforeFirst || closed || terminal != "" || strings.Contains(string(frame), `"status":"failed"`) {
+						t.Errorf("unexpected frame %s", frame)
+					}
+					return nil
+				},
+				EmitWithUsage: func(_ string, frame []byte, usage []UsageMeasurement) error {
+					if closed || terminal != "" || !slices.Equal(usage, prompt.measurements()) {
+						t.Errorf("unexpected terminal callback %s %v", frame, usage)
+					}
+					line, _, _ := strings.Cut(string(frame), "\n")
+					terminal = strings.TrimPrefix(line, "event: ")
+					if tc.emitErr == nil {
+						accepted = append(accepted, usage...)
+					}
+					return tc.emitErr
+				},
+				Close:          func(id string, err error) { closeStream(id, err, nil) },
+				CloseWithUsage: closeStream,
+			}}, "")
+			if !tc.beforeFirst {
+				if err := out.text("partial"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := context.Canceled
+			if tc.terminal == "response.incomplete" || tc.terminal == "response.completed" {
+				err = out.finish(agyResult{Response: "partial", incomplete: tc.terminal == "response.incomplete", prompt: prompt})
+				if !errors.Is(err, tc.emitErr) {
+					t.Fatalf("finish error %v, want %v", err, tc.emitErr)
+				}
+			}
+			if err != nil {
+				out.closeError(err, prompt.measurements()...)
+			}
+			out.closeError(context.Canceled, prompt.measurements()...)
+			if !closed || terminal != tc.terminal || !slices.Equal(accepted, prompt.measurements()) {
+				t.Fatalf("terminal=%q closed=%t measurements=%v", terminal, closed, accepted)
+			}
+		})
 	}
 }
 

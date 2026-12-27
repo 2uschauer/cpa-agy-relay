@@ -34,7 +34,7 @@ func (s *responseStream) hasSent() bool {
 	return s.started
 }
 
-func (s *responseStream) event(kind string, fields responseObject) error {
+func (s *responseStream) event(kind string, fields responseObject, usage ...UsageMeasurement) error {
 	if s.closed {
 		return errors.New("stream already closed")
 	}
@@ -52,7 +52,12 @@ func (s *responseStream) event(kind string, fields responseObject) error {
 	frame = append(frame, "data: "...)
 	frame = append(frame, data...)
 	frame = append(frame, '\n', '\n')
-	if err := s.req.output.Emit(s.req.StreamID, frame); err != nil {
+	if len(usage) > 0 && s.req.output.EmitWithUsage != nil {
+		err = s.req.output.EmitWithUsage(s.req.StreamID, frame, usage)
+	} else {
+		err = s.req.output.Emit(s.req.StreamID, frame)
+	}
+	if err != nil {
 		s.emitErr = err
 		return err
 	}
@@ -174,13 +179,22 @@ func (s *responseStream) finish(result agyResult) error {
 			return err
 		}
 	}
-	if err := s.event("response."+body["status"].(string), responseObject{"response": body}); err != nil {
-		return err
-	}
 	if result.trace != nil {
 		result.trace.firstFrame = s.firstFrame
 	}
-	s.closeLocked(nil, result.measurements(time.Now()))
+	return s.terminalLocked(body, result.measurements(time.Now()))
+}
+
+// CPA may finalize usage as soon as it forwards the terminal event. Only
+// callers without a measured emit callback need measurements at close.
+func (s *responseStream) terminalLocked(body responseObject, usage []UsageMeasurement) error {
+	if err := s.event("response."+body["status"].(string), responseObject{"response": body}, usage...); err != nil {
+		return err
+	}
+	if s.req.output.EmitWithUsage != nil {
+		usage = nil
+	}
+	s.closeLocked(nil, usage)
 	return nil
 }
 
@@ -196,7 +210,9 @@ func (s *responseStream) closeError(err error, measurements ...UsageMeasurement)
 	if s.started && s.emitErr == nil && s.req.Format != "codex" {
 		body := s.envelope.body("failed", s.conversationID, []responseObject{}, nil)
 		body["error"] = responseObject{"code": "server_error", "message": err.Error()}
-		err = s.event("response.failed", responseObject{"response": body})
+		if err = s.terminalLocked(body, measurements); err == nil {
+			return
+		}
 	}
 	s.closeLocked(err, measurements)
 }

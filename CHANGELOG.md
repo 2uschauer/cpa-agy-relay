@@ -4,6 +4,7 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Send streaming ACP and MCP measurements with the terminal event so CPA retains them even when it finishes the request before the stream closes.
 - Share an ACP resident across text, model discovery and native tool sessions for one account home. Set `acp_max_processes` (default `1`), `acp_idle_timeout` (`5m`) and `acp_process_wait_timeout` (`5s`) independently of MCP concurrency.
 - Retire a resident after 64 successful session opens or restores by default to release retained CLI resources. Pending calls finish first. Set `acp_recycle_after_sessions` to `0` to disable this threshold.
 - Scope HTTP MCP catalogs, approvals and cancellation to the active session. Native mode now requires HTTP MCP and session closure support, tested with agy 1.5.31.

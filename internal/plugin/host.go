@@ -3,6 +3,7 @@ package plugin
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
@@ -44,10 +45,14 @@ func (host HostCall) send(method string, payload any) error {
 }
 
 func (host HostCall) emitChunk(streamID string, payload []byte) error {
+	return host.emitWithUsage(streamID, payload, nil)
+}
+
+func (host HostCall) emitWithUsage(streamID string, payload []byte, usage []agy.UsageMeasurement) error {
 	if strings.TrimSpace(streamID) == "" {
 		return fmt.Errorf("plugin stream id is required")
 	}
-	return host.send(methodHostStreamEmit, streamEmitRequest{StreamID: streamID, Payload: payload})
+	return host.send(methodHostStreamEmit, streamEmitRequest{StreamID: streamID, Payload: payload, UsageMeasurements: usage})
 }
 
 // closeStream ends a plugin stream; a non-nil err is reported with its status, code and retry-after.
@@ -65,5 +70,7 @@ func (host HostCall) closeWithUsage(streamID string, err error, usage []agy.Usag
 		req.Error = strings.TrimSpace(pe.Message)
 		req.ErrorDetail = errorDetail(pe)
 	}
-	_ = host.send(methodHostStreamClose, req)
+	if sendErr := host.send(methodHostStreamClose, req); sendErr != nil && len(usage) > 0 {
+		log.Printf("%s: stream close failed with %d pending usage measurements", agy.PluginID, len(usage))
+	}
 }

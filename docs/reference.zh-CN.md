@@ -313,7 +313,7 @@ plugins:
 
 ### 怎样判断零用量
 
-支持 `usage_measurements` 的 CPA 会在成功的原生 MCP 请求上收到以下三种标记之一。宿主会给指标名加上 `cpa-agy-relay:` 前缀。客户端的 Responses 正文和 SSE 事件不包含这些内部指标。
+支持 `usage_measurements` 的 CPA 会在成功的原生 MCP 请求上收到以下三种标记之一。非流式请求通过执行结果上报指标。流式请求通过终帧的 `host.stream.emit` 回调上报，让 CPA 在结算用量前收到指标。如果未能交付终帧，插件通过 `host.stream.close` 上报已有的提示词指标。宿主会给指标名加上 `cpa-agy-relay:` 前缀。客户端的 Responses 正文和 SSE 事件不包含这些内部指标。
 
 | 标记 | 含义 |
 | --- | --- |
@@ -332,7 +332,7 @@ plugins:
 | `mcp.prepare_ms` | 从插件接收请求到选定原生 MCP 路径。 |
 | `mcp.resume_ms`、`mcp.write_ms` | 续传时解析并认领工具结果、写回本地 MCP 连接。没有写回时间戳时，这段时间计入等待。 |
 | `mcp.wait_ms` | 等待下个工具或本轮结束，可能包含 CLI 启动、模型生成和流式文本发送。 |
-| `mcp.emit_ms` | 工具或最终结果到达后，完成用量核对和响应组装或发送。 |
+| `mcp.emit_ms` | 从工具或最终结果到达开始，涵盖用量核对和响应组装。流式请求统计到发送终帧前。 |
 | `mcp.first_frame_ms` | 从请求进入插件到 CPA 首次成功接收流式事件，可能是保活帧。此值和其他阶段有重叠。 |
 
 ### 大工具结果与上下文占用

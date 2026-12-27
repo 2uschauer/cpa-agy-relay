@@ -65,9 +65,11 @@ type streamChunk struct {
 
 // StreamOutput delivers encoded chunks and the terminal status to a caller.
 type StreamOutput struct {
-	CloseWithUsage func(streamID string, err error, usage []UsageMeasurement)
-	Emit           func(streamID string, payload []byte) error
+	Emit func(streamID string, payload []byte) error
+	// EmitWithUsage sends terminal measurements alongside the frame, outside the SSE payload.
+	EmitWithUsage  func(streamID string, payload []byte, usage []UsageMeasurement) error
 	Close          func(streamID string, err error)
+	CloseWithUsage func(streamID string, err error, usage []UsageMeasurement)
 }
 
 // Shutdown releases processes on the native ABI shutdown callback.

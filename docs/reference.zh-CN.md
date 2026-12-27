@@ -1,6 +1,8 @@
 # AgyRelay 使用参考
 
-[返回图文安装指南](../README.zh-CN.md)
+[中文首页](../README.zh-CN.md) · [图文安装](setup.zh-CN.md) · [English](reference.md)
+
+> 从 AgyRelay [v0.12.0](https://github.com/longafterx/cpa-agy-relay/tree/v0.12.0) 起，多个工具会话可以共用一个推理进程。你还可以设置进程回收前的会话次数，并将额度刷新限制在管理端。
 
 客户端可以沿用 CPA 的 `/v1/chat/completions`、`/v1/responses` 或 `/v1/messages` 接口。CPA 将 Responses 请求直接交给插件，并用内置转换器接入 Chat Completions、Claude Messages 和 Gemini 客户端。插件向 CPA 声明 `responses` 和 `codex` 两个格式名，共用一套 Responses 编解码。
 
@@ -14,7 +16,7 @@
 
 ## 发送请求
 
-沿用 CPA 的 API 密钥和服务地址。下面使用默认模型，可以直接把 `YOUR_CLIPROXY_API_KEY` 替换成自己的密钥。
+沿用 CPA 的 API 密钥和服务地址。将 `YOUR_CLIPROXY_API_KEY` 替换成自己的密钥。`agy-relay/default` 使用当前登录账号的 CLI 默认模型。
 
 ```bash
 curl http://127.0.0.1:8317/v1/chat/completions \
@@ -298,7 +300,7 @@ plugins:
 
 ## 通过 MCP 提供客户端工具
 
-原生 MCP 默认开启，已用 `agy` 1.5.31 验证。需要 CLI 支持 ACP 的 HTTP MCP、`session/close` 和会话元数据，构建时需要嵌入权限检查程序。握手缺少必要能力时，工具请求会在发送提示词前返回 HTTP 503（`request_scoped`）。如需始终通过提示词传递工具定义，可以在管理面板的 `acp_tool_transport` 字段选择 `prompt`，或使用以下 CPA 配置。
+原生 MCP 默认开启，已使用本地模拟模型在 `agy` 1.5.31 和 1.6.4 上验证。需要 CLI 支持 ACP 的 HTTP MCP、`session/close` 和会话元数据，构建时需要嵌入权限检查程序。握手缺少必要能力时，工具请求会在发送提示词前返回 HTTP 503（`request_scoped`）。如需始终通过提示词传递工具定义，可以在管理面板的 `acp_tool_transport` 字段选择 `prompt`，或使用以下 CPA 配置。
 
 ```yaml
 plugins:

@@ -136,7 +136,7 @@ func fetchAgyLimits(ctx context.Context, cfg Config) (Limits, error) {
 	if err := ValidateBinaryPath(cfg.BinaryPath); err != nil {
 		return Limits{}, err
 	}
-	cfg.BinaryPath = ResolveBinaryPath(cfg.BinaryPath)
+	cfg.BinaryPath = cfg.CLIPath()
 	version, err := runQuotaCommand(ctx, cfg, "--version")
 	if err != nil {
 		return Limits{}, err

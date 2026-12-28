@@ -338,3 +338,27 @@ func TestRelayRegistration(t *testing.T) {
 		t.Fatalf("relay registration changed existing credentials: %v, %v", err, readErr)
 	}
 }
+
+func TestLoginInDataDirPreservesOtherHomes(t *testing.T) {
+	cfg, authDir := setupFakeLogin(t)
+	explicit := cfg.AccountsDir
+	cfg.DataDir = t.TempDir()
+	if got, _ := accountsDirFor(cfg); got != explicit {
+		t.Fatal(got)
+	}
+	cfg.AccountsDir = ""
+	start, err := startAgyLogin(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCallback(t, authDir, start.State, "good-code", "")
+	resp := pollUntilDone(t, start.State, authDir)
+	home, _ := resp.Auth.Metadata["home"].(string)
+	if resp.Status != "success" || filepath.Dir(home) != filepath.Join(cfg.DataDir, "accounts") || !agy.SignedIn(home) {
+		t.Fatalf("%#v", resp)
+	}
+	legacy, err := agy.WithAccount(cfg, map[string]any{"home": explicit})
+	if err != nil || legacy.AccountHome != explicit {
+		t.Fatalf("changed old account: %s %v", legacy.AccountHome, err)
+	}
+}

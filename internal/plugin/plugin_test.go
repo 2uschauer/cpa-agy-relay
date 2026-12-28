@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
+	"github.com/longafterx/cpa-agy-relay/internal/cliinstall"
 )
 
 func TestAccountsDirWarning(t *testing.T) {
@@ -34,6 +35,10 @@ func TestAccountsDirWarning(t *testing.T) {
 		}
 	}
 	auth := filepath.Join(home, "auth")
+	panelRoot := home
+	if cliinstall.InContainer() {
+		panelRoot = "/agy-relay"
+	}
 	for _, tt := range []struct {
 		name     string
 		accounts string
@@ -42,7 +47,7 @@ func TestAccountsDirWarning(t *testing.T) {
 	}{
 		{"same directory", auth, auth, 1},
 		{"nested directory", "~/auth/.agy-relay-accounts", auth, 1},
-		{"panel default", "", home, 1},
+		{"panel default", "", panelRoot, 1},
 		{"host confirms default", "~/.cli-proxy-api/accounts", filepath.Join(home, ".cli-proxy-api"), 1},
 		{"default siblings", "", filepath.Join(home, ".cli-proxy-api"), 0},
 		{"shared prefix", auth + "-accounts", auth, 0},

@@ -343,6 +343,14 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 				Method:      http.MethodGet,
 				Path:        proxyManagementPath,
 				Description: "Current AgyRelay proxy settings without credentials.",
+			}, {
+				Method:      http.MethodGet,
+				Path:        runtimeManagementPath,
+				Description: "Local CLI version, installation source, mount and operation status.",
+			}, {
+				Method:      http.MethodPost,
+				Path:        runtimeManagementPath,
+				Description: "Check, install, update, reinstall or roll back the official CLI.",
 			}},
 			Resources: []resourceRoute{{
 				Path:        accountsResourcePath,
@@ -464,11 +472,15 @@ func pluginConfigFields() []configField {
 	fields := []configField{
 		{
 			Name: "binary_path", Type: "string", Default: defaults.BinaryPath,
-			Description: "Path or command name for the official Antigravity CLI.",
+			Description: "Path or command name for the official Antigravity CLI. Keep agy to allow installation from the accounts page when no system CLI is found.",
+		},
+		{
+			Name: "data_dir", Type: "string", Default: defaults.DataDir,
+			Description: "Absolute path for the CLI, new account homes, conversation key and model cache. Containers use /agy-relay. Mount it separately from CPA's auth-dir.",
 		},
 		{
 			Name: "use_cpa_proxy", Type: "boolean", Default: defaults.UseCPAProxy,
-			Description: "Use the CPA proxy for agy sign-in, model requests, usage checks and remote attachments. " +
+			Description: "Use the CPA proxy for CLI updates, agy sign-in, model requests, usage checks and remote attachments. " +
 				"Requires a valid CPA proxy URL. Changing the route restarts resident agy processes.",
 		},
 		{
@@ -570,7 +582,7 @@ func pluginConfigFields() []configField {
 		},
 		{
 			Name: "accounts_dir", Type: "string", Default: defaults.AccountsDir,
-			Description: "Panel logins use ~/.agy-relay-accounts when empty. " +
+			Description: "Panel logins use data_dir/accounts or, without a data directory, ~/.agy-relay-accounts. " +
 				"Set a directory to register its signed-in account homes for CPA rotation. " +
 				"Keep it outside CPA's auth-dir to avoid importing internal JSON files as accounts.",
 		},

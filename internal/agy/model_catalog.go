@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/longafterx/cpa-agy-relay/internal/cliinstall"
 	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
@@ -91,6 +92,9 @@ func modelCatalogCachePath() (string, bool) {
 
 func modelCatalogCachePathFor(cfg Config) (string, bool) {
 	base, ok := modelCatalogCachePath()
+	if cfg.DataDir != "" && modelCacheDirOverride == "" {
+		base, ok = filepath.Join(cfg.DataDir, "cache", "models.json"), true
+	}
 	if !ok {
 		return "", false
 	}
@@ -118,7 +122,17 @@ func writeModelCatalogCache(cfg Config, models []Model, nativeByID map[string]st
 		return
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if cfg.DataDir != "" && modelCacheDirOverride == "" {
+		cache, err := cliinstall.EnsureDir(cfg.DataDir, "cache")
+		if err != nil {
+			return
+		}
+		if cfg.AccountHome != "" {
+			if _, err := cliinstall.EnsureDir(cache, "accounts"); err != nil {
+				return
+			}
+		}
+	} else if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
 	// Write beside the target and rename: a partial write must not destroy the
@@ -391,7 +405,7 @@ func discoverCatalog(cfg Config, admission acpAdmission) ([]Model, map[string]st
 	if err := ValidateBinaryPath(cfg.BinaryPath); err == nil && !discoveryComplete {
 		ctx, cancel := context.WithTimeout(cfg.RouteContext(), 15*time.Second)
 		defer cancel()
-		binPath := ResolveBinaryPath(cfg.BinaryPath)
+		binPath := cfg.CLIPath()
 		cmd := exec.CommandContext(ctx, binPath, "models")
 		process.ConfigureGroup(cmd)
 		if err := cfg.ApplyCommandEnv(cmd); err != nil {

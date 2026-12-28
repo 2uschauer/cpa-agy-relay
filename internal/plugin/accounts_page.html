@@ -34,7 +34,7 @@
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
   .privacy { display: inline-flex; gap: 6px; align-items: center; margin-inline-start: auto; }
   .summary { color: var(--muted); margin: 0 0 12px; }
-  .proxy { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 20px;
+  .proxy { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 12px;
            border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
   .proxy-icon { flex: none; color: var(--muted); }
   .proxy-info { min-width: 0; flex: 1; }
@@ -54,12 +54,41 @@
   .proxy-switch:checked::before { transform: translateX(18px); }
   .proxy-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .proxy-switch:disabled { opacity: .55; cursor: default; }
+  .runtime { border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-bottom: 20px; }
+  .runtime-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .runtime-main { flex: 1 1 260px; min-width: 0; }
+  .runtime h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .runtime p { margin: 4px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+  .runtime .muted, .runtime-path { color: var(--muted); }
+  .runtime button { font-size: 13px; }
+  .runtime .runtime-path { gap: 8px 16px; margin: 8px 0 0 36px; font-size: 12px; }
+  .runtime code { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  .runtime .link { color: var(--accent); background: none; padding: 0; border: 0; }
+  .runtime .link:hover { text-decoration: underline; }
+  .runtime .good { color: var(--ok); }
+  .runtime .notice { color: var(--warn); }
+  .runtime .failure { color: var(--danger); }
+  .runtime .detail { margin: 8px 0 0 36px; }
+  .runtime .meter { accent-color: var(--accent); height: 6px; width: 100%; display: block; margin-top: 8px; }
+  .runtime .mount-warning { padding: 12px 14px; margin-top: 12px; border-radius: 6px;
+                            border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
+                            background: color-mix(in srgb, var(--warn) 6%, var(--bg)); }
+  .mount-warning strong { color: var(--warn); font-size: 13px; }
+  .mount-warning .row { margin-top: 10px; }
+  .mount-warning code { padding: 5px 10px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 5px; }
+  .mount-warning button { padding: 4px 10px; background: var(--bg); }
+  .runtime-dialog .row { justify-content: flex-end; }
+  .runtime-dialog p { font-size: 14px; }
   @media (prefers-reduced-motion: reduce) { .proxy-switch, .proxy-switch::before { transition: none; } }
   @media (max-width: 540px) {
     body { padding: 16px; }
     .proxy { padding: 12px; align-items: flex-start; }
     .proxy-icon { display: none; }
     .proxy code { width: 100%; }
+    .runtime { padding: 12px; }
+    .runtime .detail, .runtime .runtime-path { margin-left: 0; }
+    .runtime-head { gap: 10px; }
+    .mount-warning code { width: 100%; }
   }
   .panel { border: 1px solid var(--border); background: var(--card); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
   .panel h2 { font-size: 15px; margin: 0 0 8px; }
@@ -112,7 +141,7 @@
         <span id="proxyStatus" class="proxy-status" role="status"></span>
         <code id="proxyAddress"></code>
       </div>
-      <p class="proxy-hint" id="proxyHint" data-zh="适用于所有账号的服务端登录、令牌刷新、模型请求、额度查询和附件下载。切换会重启 agy，Google 授权页仍使用浏览器网络。">Covers server-side sign-in, token refresh, model requests, quota checks and downloads for all accounts. Switching restarts agy. Google authorization still uses your browser’s network.</p>
+      <p class="proxy-hint" id="proxyHint" data-zh="适用于 CLI 安装与更新，以及所有账号的服务端登录、令牌刷新、模型请求、额度查询和附件下载。切换会重启 agy，Google 授权页仍使用浏览器网络。">Covers CLI installs and updates, server-side sign-in, token refresh, model requests, quota checks and downloads for all accounts. Switching restarts agy. Google authorization still uses your browser’s network.</p>
       <p id="proxyWarning" class="proxy-warning hidden" role="status">
         <span data-zh="外网请求已暂停。请在 CPA 网络配置中设置有效的代理 URL，或关闭此开关。">Outbound requests are blocked. Set a valid proxy URL in CPA network settings or turn this switch off.</span>
         <a href="/management.html#/config" target="_top" data-zh="打开配置面板">Open configuration</a>
@@ -120,6 +149,54 @@
     </div>
     <input class="proxy-switch" id="proxyToggle" type="checkbox" role="switch" disabled aria-describedby="proxyStatus proxyAddress proxyHint proxyWarning">
   </section>
+  <section id="runtimePanel" class="runtime hidden" aria-labelledby="runtimeTitle">
+    <div class="runtime-head">
+      <svg class="proxy-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/>
+      </svg>
+      <div class="runtime-main">
+        <div class="row"><h2 id="runtimeTitle">Antigravity CLI</h2><span id="cliVersion" class="proxy-status"></span></div>
+        <p class="muted" id="runtimeMeta"></p>
+      </div>
+      <div class="row" id="runtimeActions">
+        <button id="runtimeCheck" data-zh="检查更新">Check for updates</button>
+        <button id="runtimeInstall" class="primary" data-zh="安装 agy">Install agy</button>
+        <button id="runtimeUpdate" class="primary"></button>
+        <button id="runtimeReinstall" data-zh="重新安装">Reinstall</button>
+        <button id="runtimeRollback"></button>
+      </div>
+    </div>
+    <div class="row runtime-path">
+      <code id="runtimePath"></code>
+      <span id="mountLabel"></span>
+      <button class="link" id="runtimeRefresh" data-zh="重新检测">Recheck</button>
+    </div>
+    <div class="detail">
+      <p id="runtimeNote" class="muted hidden"></p>
+      <p id="homeWarning" class="notice hidden" data-zh="有账号目录位于此数据目录之外。重建容器前也要备份并挂载原路径。">Some account homes are outside this data directory. Back up and mount those paths before recreating the container.</p>
+      <p id="runtimeFeedback" class="hidden" role="status"></p>
+      <progress id="runtimeMeter" class="meter hidden" max="100" aria-labelledby="runtimeFeedback"></progress>
+    </div>
+    <div class="mount-warning hidden" id="mountWarning">
+      <strong id="mountReason"></strong>
+      <div id="mountHelp">
+        <p data-zh="在 CPA 服务的 volumes 下追加这一行。保留原有挂载，备份旧数据后重建容器。">Add this line under volumes for the CPA service. Keep existing mounts and back up old data before recreating the container.</p>
+        <div class="row">
+          <code id="composeLine" tabindex="0"></code>
+          <button id="copyMount"></button>
+          <button id="dismissMount" class="link" data-zh="暂时忽略">Dismiss for now</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <dialog id="runtimeDialog" class="panel runtime-dialog" aria-labelledby="runtimeConfirmTitle" aria-describedby="runtimeConfirmText">
+    <h2 id="runtimeConfirmTitle"></h2>
+    <p id="runtimeConfirmText" data-zh="切换版本会重启 agy，可能中断正在处理的请求。账号主目录和登录数据会保留。">Switching versions restarts agy and may interrupt active requests. Account homes and sign-in data are preserved.</p>
+    <form method="dialog" class="row">
+      <button value="cancel" autofocus data-zh="取消">Cancel</button>
+      <button value="confirm" class="primary" data-zh="确认切换">Confirm switch</button>
+    </form>
+  </dialog>
   <div class="toolbar">
     <button id="addBtn" class="primary" disabled data-zh="添加账号">Add account</button>
     <button id="refreshBtn" disabled>Refresh limits</button>
@@ -184,6 +261,42 @@
   const PRIVACY_STORE = 'agy-relay-accounts-hide-email';
   const $ = (id) => document.getElementById(id);
   const zh = {
+    'Not installed': '未安装', 'Version unavailable': '版本未知', 'Managed by AgyRelay': 'AgyRelay 托管',
+    'System installation': '系统安装', 'Custom binary_path': '自定义路径',
+    'Official Google release': 'Google 官方发布', 'Latest {version}': '最新版本 {version}',
+    'Up to date': '已是最新版本', 'Update to {version} online': '在线更新至 {version}', 'Switch back to {version} locally': '本地切回 {version}',
+    'Reinstall the latest agy release': '重新安装最新版 agy', 'Install agy before adding an account.': '请先安装 agy，再添加账号。',
+    'Mounted at {path}': '已挂载 {path}', 'Data directory {path}': '数据目录 {path}',
+    'No mount detected at {path}. Recreating the container may erase the CLI and account data.': '{path} 未检测到挂载。重建容器可能丢失 CLI 和账号数据。',
+    'The mount at {path} is temporary. Data may be lost on restart.': '{path} 使用临时存储，重启后数据可能丢失。',
+    'Could not verify the mount at {path}. Check the volume before recreating the container.': '无法确认 {path} 的挂载状态。重建容器前请检查数据卷。',
+    '{path} is read-only. Use a writable volume for installs and new accounts.': '{path} 为只读。请使用可写数据卷安装 CLI 和添加账号。',
+    '{path} has noexec set. Use a volume that permits execution for agy.': '{path} 启用了 noexec。请将 agy 放在允许执行程序的数据卷中。',
+    'Copy line': '复制配置', 'Select the line and copy it manually.': '请选中配置行后手动复制。',
+    'AgyRelay will not overwrite this installation. Update it using your original installation method.': 'AgyRelay 会保留此安装。请通过原安装方式更新。',
+    'Check binary_path in plugin settings or reset it to agy to enable installation here.': '请在插件设置中检查 binary_path，或改回 agy 后在此安装。',
+    'Install the official CLI manually on this platform. Managed installation supports Linux with glibc and macOS on x64 or ARM64.': '此平台请手动安装官方 CLI。托管安装支持 x64 或 ARM64 的 Linux（glibc）和 macOS。',
+    'Check the data directory, permissions and existing files. AgyRelay will not overwrite unknown files.': '请检查数据目录、权限和已有文件。AgyRelay 不会覆盖来源不明的文件。',
+    'Checking the official release…': '正在检查官方版本…', 'Downloading agy…': '正在下载 agy…',
+    'Verifying the package…': '正在校验安装包…', 'Testing the executable…': '正在验证可执行文件…',
+    'Switching versions…': '正在切换版本…', 'Starting…': '正在启动…',
+    'Installed agy {version}.': '已安装 agy {version}。', 'Switched to agy {version}.': '已切换到 agy {version}。',
+    'Reinstalled agy {version}.': '已重新安装 agy {version}。',
+    'Could not load CLI status. Recheck to try again.': '无法读取 CLI 状态。请重新检测。',
+    'Cannot reach the official release server. Check the network and proxy settings.': '无法访问官方发布服务。请检查网络和代理配置。',
+    'The official release manifest could not be verified.': '官方发布清单无效，已停止安装。',
+    'SHA-512 verification failed. The active CLI was left unchanged.': 'SHA-512 校验失败，当前 CLI 保持不变。',
+    'The package is invalid or exceeds the size limit.': '安装包格式不正确或超过大小限制。',
+    'Could not verify the CLI version. Check the architecture, glibc and execution permissions.': 'CLI 版本验证失败。请检查架构、glibc 和执行权限。',
+    'Check free space, write access and hard link support on the volume.': '请检查可用空间、写入权限，以及数据卷是否支持硬链接。',
+    'The installation has changed. Recheck before continuing.': '安装状态发生变化。请重新检测后再操作。',
+    'No verified previous version is available.': '没有可用的已验证历史版本。',
+    'Set a valid CPA proxy or turn the switch off.': '请配置有效的 CPA 代理，或关闭代理开关。',
+    'Another CLI operation is running.': '已有 CLI 操作正在进行。',
+    'The operation was cancelled. Recheck before trying again.': '操作已取消。请重新检测后再试。',
+    'The download timed out. Try again.': '下载超时，请重试。',
+    'The installed version is newer than the published release.': '已安装版本比官方发布版本更新。',
+    'CLI operation failed. Recheck before trying again.': 'CLI 操作失败。请重新检测后再试。',
     'Off': '已关闭', 'Configured': '已配置', 'Not configured': '未配置', 'Invalid URL': '地址无效',
     'Syncing…': '正在同步…', 'Saving…': '正在保存…',
     'Could not save proxy settings.': '代理设置保存失败。',
@@ -337,6 +450,10 @@
     switch (action) {
       case 'list':
         return directRequest('GET', '/v0/management/' + PROVIDER + '/accounts' + (params.refresh ? '?refresh=1' : ''));
+      case 'runtime':
+        return directRequest('GET', '/v0/management/' + PROVIDER + '/runtime');
+      case 'runtime-action':
+        return directRequest('POST', '/v0/management/' + PROVIDER + '/runtime', {action:params.action});
       case 'set-proxy':
         return directRequest('PUT', '/v8/management/config/plugins/configs/' + encodeURIComponent(PLUGIN_ID) + '/use_cpa_proxy', params.enabled);
       case 'proxy':
@@ -372,6 +489,10 @@
 
   function disconnect() {
     disconnected = true;
+    if (cliTimer !== null) clearTimeout(cliTimer);
+    cli = null;
+    cliPending = cliFailure = pendingSwitch = '';
+    if ($('runtimeDialog').open) $('runtimeDialog').close('cancel');
     report = null;
     proxy = null;
     if ($('removeDialog').open) $('removeDialog').close('keep');
@@ -452,12 +573,203 @@
       time && !failed ? el('div', { class: 'meta' }, t('Limits checked {time}', { time })) : null);
   }
 
+  const runtimeErrors = {
+    network: 'Cannot reach the official release server. Check the network and proxy settings.',
+    manifest: 'The official release manifest could not be verified.',
+    checksum: 'SHA-512 verification failed. The active CLI was left unchanged.',
+    archive: 'The package is invalid or exceeds the size limit.',
+    probe: 'Could not verify the CLI version. Check the architecture, glibc and execution permissions.',
+    storage: 'Check free space, write access and hard link support on the volume.',
+    conflict: 'The installation has changed. Recheck before continuing.',
+    rollback: 'No verified previous version is available.',
+    proxy: 'Set a valid CPA proxy or turn the switch off.',
+    busy: 'Another CLI operation is running.',
+    cancelled: 'The operation was cancelled. Recheck before trying again.',
+    timeout: 'The download timed out. Try again.',
+    downgrade: 'The installed version is newer than the published release.',
+    status: 'Could not load CLI status. Recheck to try again.',
+  };
+  const runtimePhases = {
+    checking: 'Checking the official release…', downloading: 'Downloading agy…',
+    verifying: 'Verifying the package…', probing: 'Testing the executable…', switching: 'Switching versions…',
+  };
+  const mountReasons = {
+    unmounted: 'No mount detected at {path}. Recreating the container may erase the CLI and account data.',
+    temporary: 'The mount at {path} is temporary. Data may be lost on restart.',
+    unknown: 'Could not verify the mount at {path}. Check the volume before recreating the container.',
+    readonly: '{path} is read-only. Use a writable volume for installs and new accounts.',
+    noexec: '{path} has noexec set. Use a volume that permits execution for agy.',
+  };
+  const cliActions = {check:'runtimeCheck', install:'runtimeInstall', update:'runtimeUpdate',
+    reinstall:'runtimeReinstall', rollback:'runtimeRollback'};
+  let cli = null, cliPending = '', cliFailure = '', cliTimer = null, cliRequest = 0;
+  let pendingSwitch = '', dismissedMount = '', copyMountStatus = '', mountTimer = null;
+
+  function runtimeBusy() { return Boolean(cliPending || cli?.running); }
+  function cliUnavailable() {
+    return cli && (!cli.installed || (cli.mount === 'readonly' && !externalAccountDir()) ||
+      (cli.source === 'managed' && (!cli.version || cli.mount === 'noexec')));
+  }
+
+  function externalAccountDir() {
+    return report?.accounts_dir && !report.accounts_dir.startsWith(cli.data_dir + '/');
+  }
+
+  function renderRuntime() {
+    $('runtimePanel').classList.toggle('hidden', disconnected || (!cli && !cliFailure));
+    if (disconnected || (!cli && !cliFailure)) return;
+    const info = cli || {};
+    const busy = runtimeBusy();
+    const managed = info.source === 'managed';
+    const manual = info.source === 'configured' || info.source === 'system';
+    const visiblePath = path => hideEmail && path?.includes('@') ? t('[hidden]') : path || '';
+    const path = visiblePath(info.data_dir);
+    const source = {managed:'Managed by AgyRelay', system:'System installation',
+      configured:'Custom binary_path', missing:'Official Google release'}[info.source];
+    const platform = {linux:'Linux',darwin:'macOS',windows:'Windows'}[info.os] || info.os;
+    const latest = info.latest && (info.latest === info.version
+      ? t('Up to date') : t('Latest {version}', {version:info.latest}));
+    $('cliVersion').textContent = info.version ? 'v' + info.version : !cli ? '' :
+      t(info.installed ? 'Version unavailable' : 'Not installed');
+    $('cliVersion').className = 'proxy-status ' + (info.version ? 'configured' : 'missing');
+    $('runtimeMeta').textContent = [platform, info.arch?.toUpperCase(), t(source || ''), latest].filter(Boolean).join(' · ');
+    $('runtimePath').textContent = visiblePath(info.path);
+    const warning = mountReasons[info.mount];
+    const locked = ['readonly', 'noexec'].includes(info.mount);
+    $('mountLabel').textContent = info.mount === 'native' || !path ? '' :
+      t(info.mount === 'mounted' ? 'Mounted at {path}' : 'Data directory {path}', {path});
+    $('mountLabel').className = warning ? 'notice' : 'good';
+    $('mountWarning').classList.toggle('hidden', !warning || (!locked && dismissedMount === info.data_dir));
+    $('mountReason').textContent = warning ? t(warning, {path}) : '';
+    $('mountHelp').classList.toggle('hidden', locked);
+    const mount = './agy-relay:' + path;
+    $('composeLine').textContent = '- ' + (/^[\w./:-]+$/.test(mount) ? mount : JSON.stringify(mount.replaceAll('$', () => '$$')));
+    $('copyMount').textContent = t(copyMountStatus || 'Copy line');
+    $('copyMount').disabled = path !== info.data_dir;
+    $('homeWarning').classList.toggle('hidden', !cli || info.mount === 'native' ||
+      (!externalAccountDir() && !report?.accounts?.some(a => !a.home || !a.home.startsWith(info.data_dir + '/'))));
+
+    let note = '';
+    if (cli && !cli.supported) note = 'Install the official CLI manually on this platform. Managed installation supports Linux with glibc and macOS on x64 or ARM64.';
+    else if (manual) note = info.installed ? 'AgyRelay will not overwrite this installation. Update it using your original installation method.'
+      : 'Check binary_path in plugin settings or reset it to agy to enable installation here.';
+    else if (info.source === 'unavailable') note = 'Check the data directory, permissions and existing files. AgyRelay will not overwrite unknown files.';
+    else if (managed && !info.version) note = runtimeErrors.probe;
+    $('runtimeNote').textContent = t(note);
+    $('runtimeNote').classList.toggle('hidden', !note);
+
+    const blocked = proxy?.enabled && proxy.state !== 'configured';
+    const show = {check: true, install: info.source === 'missing', update: managed && info.update_available,
+      reinstall: managed && !info.update_available, rollback: managed && info.previous};
+    for (const [action, id] of Object.entries(cliActions)) {
+      $(id).classList.toggle('hidden', !info.supported || !show[action]);
+      $(id).disabled = Boolean(!info.supported || !show[action] || busy || mutating || login ||
+        (action !== 'rollback' && blocked) || (action !== 'check' && locked));
+    }
+    $('runtimeRefresh').disabled = busy || mutating;
+    $('runtimeUpdate').textContent = t('Update to {version} online', {version:info.latest || ''});
+    $('runtimeRollback').textContent = t('Switch back to {version} locally', {version:info.previous || ''});
+    if (pendingSwitch) $('runtimeConfirmTitle').textContent = pendingSwitch === 'reinstall'
+      ? t('Reinstall the latest agy release') : $(cliActions[pendingSwitch]).textContent;
+
+    const failure = cliFailure || info.error;
+    const feedback = $('runtimeFeedback');
+    let text = '';
+    if (busy) {
+      text = t(runtimePhases[info.phase] || 'Starting…');
+      if (info.phase === 'downloading' && info.percent > 0) text += ' ' + info.percent + '%';
+    } else if (failure) {
+      text = t(runtimeErrors[failure] || 'CLI operation failed. Recheck before trying again.');
+    } else if (managed && info.version && ['install','update','reinstall','rollback'].includes(info.action)) {
+      const message = {install:'Installed agy {version}.', reinstall:'Reinstalled agy {version}.'};
+      text = t(message[info.action] || 'Switched to agy {version}.', {version:info.version});
+    }
+    feedback.textContent = text;
+    feedback.className = !text ? 'hidden' : busy ? 'muted' : failure ? 'failure' : 'good';
+    const meter = $('runtimeMeter');
+    meter.classList.toggle('hidden', !busy);
+    if (info.phase === 'downloading' && info.percent > 0) meter.value = info.percent;
+    else meter.removeAttribute('value');
+  }
+
+  async function readRuntime() {
+    if (disconnected) return;
+    const requestID = ++cliRequest;
+    if (cliTimer !== null) clearTimeout(cliTimer);
+    cliTimer = null;
+    try {
+      const next = await request('runtime');
+      if (requestID !== cliRequest || disconnected) return;
+      if (!next?.source) throw new Error('status');
+      const installed = (cli?.running || cliPending) && !next.running && !next.error && next.action !== 'check';
+      cli = next;
+      cliPending = cliFailure = '';
+      if (cli.running) cliTimer = setTimeout(readRuntime, 750);
+      if (installed) void load(false);
+    } catch (error) {
+      if (requestID !== cliRequest || disconnected) return;
+      if (error.auth) return disconnect();
+      cliFailure = 'status';
+      cliPending = '';
+      if (cli) cli = {...cli, running:false};
+    }
+    render();
+  }
+
+  async function runRuntime(action) {
+    if (!cli || disconnected || runtimeBusy() || $(cliActions[action]).disabled) return;
+    cliPending = action;
+    cliFailure = '';
+    ++cliRequest;
+    render();
+    try {
+      await request('runtime-action', {action});
+      await readRuntime();
+    } catch (error) {
+      if (error.auth) return disconnect();
+      cliPending = '';
+      if (error.message === 'busy') return readRuntime();
+      cliFailure = error.message;
+      render();
+    }
+  }
+
+  function chooseRuntime(action) {
+    if (runtimeBusy() || disconnected || $(cliActions[action]).disabled) return;
+    if (action === 'install' || action === 'check') return runRuntime(action);
+    pendingSwitch = action;
+    $('runtimeDialog').returnValue = '';
+    renderRuntime();
+    $('runtimeDialog').showModal();
+  }
+
+  async function copyMount() {
+    const line = $('composeLine');
+    try {
+      await navigator.clipboard.writeText(line.textContent);
+      copyMountStatus = 'Copied';
+    } catch (_) {
+      line.focus();
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch (_) {}
+      copyMountStatus = copied ? 'Copied' : 'Select the line and copy it manually.';
+    }
+    renderRuntime();
+    if (mountTimer !== null) clearTimeout(mountTimer);
+    mountTimer = setTimeout(() => { copyMountStatus = ''; renderRuntime(); }, 2500);
+  }
+
   function renderProxy() {
     $('proxyPanel').classList.toggle('hidden', !proxy);
     if (!proxy) return;
     const toggle = $('proxyToggle');
     toggle.checked = proxyTarget ?? proxy.enabled;
-    toggle.disabled = mutating || Boolean(login);
+    toggle.disabled = mutating || Boolean(login) || runtimeBusy();
     const labels = {disabled: 'Off', configured: 'Configured', missing: 'Not configured', invalid: 'Invalid URL', pending: 'Syncing…'};
     const state = proxyTarget === null ? proxy.state : 'saving';
     $('proxyStatus').className = 'proxy-status ' + state;
@@ -471,9 +783,10 @@
     nextExpiry = Infinity;
     const list = $('accounts');
     renderProxy();
+    renderRuntime();
     $('accessNote').classList.toggle('hidden', !disconnected);
     const blocked = proxy?.enabled && proxy.state !== 'configured';
-    $('addBtn').disabled = disconnected || !report || loading || mutating || Boolean(login) || Boolean(blocked);
+    $('addBtn').disabled = disconnected || !report || loading || mutating || Boolean(login) || Boolean(blocked) || Boolean(cliUnavailable()) || runtimeBusy();
     $('refreshBtn').disabled = disconnected || loading || mutating;
     $('refreshBtn').textContent = t(loading ? 'Refreshing…' : 'Refresh limits');
     $('copyLoginUrlBtn').textContent = t(copyTimer ? 'Copied' : 'Copy URL');
@@ -494,7 +807,7 @@
       : '';
     list.replaceChildren(...(accounts.length
       ? accounts.map(accountCard)
-      : [el('div', { class: 'empty-state' }, t(blocked ? 'No Antigravity accounts yet.' : 'No Antigravity accounts yet. Click “Add account” to sign one in.'))]));
+      : [el('div', { class: 'empty-state' }, t(cli && !cli.installed ? 'Install agy before adding an account.' : blocked ? 'No Antigravity accounts yet.' : 'No Antigravity accounts yet. Click “Add account” to sign one in.'))]));
     // Expire values on an open page without polling the CLI.
     if (Number.isFinite(nextExpiry)) {
       expiryTimer = setTimeout(render, Math.min(nextExpiry - Date.now(), 2147483647));
@@ -568,7 +881,7 @@
   }
 
   async function setProxy() {
-    if (mutating || disconnected || login || !proxy) return;
+    if (mutating || disconnected || login || !proxy || runtimeBusy()) return;
     proxyTarget = $('proxyToggle').checked;
     mutating = true;
     showMessage('');
@@ -632,7 +945,7 @@
   }
 
   async function startLogin() {
-    if (login || !report || loading || mutating || disconnected) return;
+    if ($('addBtn').disabled || login || !report || loading || mutating || disconnected) return;
     const attempt = { state: '', timer: null, status: 'Starting agy sign-in…' };
     login = attempt;
     showMessage('');
@@ -760,6 +1073,17 @@
     }
   }
 
+  for (const [action, id] of Object.entries(cliActions)) {
+    $(id).addEventListener('click', () => chooseRuntime(action));
+  }
+  $('runtimeDialog').addEventListener('close', () => {
+    const action = pendingSwitch;
+    pendingSwitch = '';
+    if (action && $('runtimeDialog').returnValue === 'confirm') return runRuntime(action);
+  });
+  $('runtimeRefresh').addEventListener('click', () => { dismissedMount = ''; return readRuntime(); });
+  $('copyMount').addEventListener('click', copyMount);
+  $('dismissMount').addEventListener('click', () => { dismissedMount = cli?.data_dir; renderRuntime(); });
   $('proxyToggle').addEventListener('change', setProxy);
   $('privacyToggle').addEventListener('change', () => {
     hideEmail = $('privacyToggle').checked;
@@ -782,6 +1106,7 @@
   if (panelKey()) {
     void load(false);
     void readInitialProxy();
+    void readRuntime();
   } else disconnect();
 })();
 </script>

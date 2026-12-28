@@ -50,7 +50,7 @@ func notifyACPLocked() {
 }
 
 func acpPoolKey(cfg Config, account string) string {
-	return strings.Join(append([]string{ResolveBinaryPath(cfg.BinaryPath), account, cfg.Workdir, cfg.ACPToolTransport}, acpArgs(cfg)...), "\x00")
+	return strings.Join(append([]string{cfg.CLIPath(), account, cfg.Workdir, cfg.ACPToolTransport}, acpArgs(cfg)...), "\x00")
 }
 
 func acpLimit(cfg Config) int {

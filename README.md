@@ -8,15 +8,15 @@ The official `agy` CLI handles Google sign-in. You can add multiple accounts and
 
 ## Quick start
 
-Use **CPA v8** with dynamic plugin support. Install the [official Antigravity CLI](https://antigravity.google/product/antigravity-cli) on the machine or in the container running CPA.
+Use **CPA v8** with dynamic plugin support. For Docker, append `- ./agy-relay:/agy-relay` to the CPA service’s `volumes` and recreate the container. Keep existing mounts and [back up any existing accounts first](docs/setup.md#docker).
 
 1. **Install the plugin.** Open **Plugins → Store** in CPA, search for **AgyRelay** (`cpa-agy-relay`) and install it.
-2. **Check the CLI path.** Enable AgyRelay under **Plugins → Installed**. If CPA can’t find `agy`, open the gear menu and set `binary_path` to its full path, such as `/opt/agy/bin/agy`.
-3. **Sign in with Google.** Sign in to the CPA panel with **Remember password** enabled. On the same site, open **AgyRelay accounts → Add account**, sign in with Google and paste the authorization code.
+2. **Install the CLI.** Enable AgyRelay under **Plugins → Installed**. Sign in to CPA with **Remember password** enabled. On the same site, use **AgyRelay accounts → Install agy** to download and verify the [official CLI](https://antigravity.google/product/antigravity-cli). AgyRelay reuses existing installations. You can specify `binary_path` in the gear menu.
+3. **Sign in with Google.** Open **AgyRelay accounts → Add account**, sign in with Google and paste the authorization code.
 
 Panel sign-in supports Linux and macOS. [Manual sign-in on Windows](docs/setup.md#windows) · [Docker paths and storage](docs/setup.md#docker)
 
-To use CPA's proxy for Google sign-in, set the proxy URL in CPA, then turn on **Use CPA proxy** in **AgyRelay accounts** before adding an account. This opt-in setting covers server requests for all accounts. The Google sign-in page still uses your browser's network. [Proxy setup and scope](docs/reference.md#use-the-cpa-proxy)
+To use CPA's proxy for Google sign-in, set the proxy URL in CPA, then turn on **Use CPA proxy** in **AgyRelay accounts** before installing the CLI or adding an account. This opt-in setting covers CLI checks and downloads and server requests for all accounts. The Google sign-in page still uses your browser's network. [Proxy setup and scope](docs/reference.md#use-the-cpa-proxy)
 
 ## Send your first request
 

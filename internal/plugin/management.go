@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 var limitsManagementPath = "/" + agy.ProviderID + "/limits"
 var proxyManagementPath = "/" + agy.ProviderID + "/proxy"
+var runtimeManagementPath = "/" + agy.ProviderID + "/runtime"
 
 // Management API wire types. The host's structs carry no json tags, so Go field names are the keys.
 type managementRegistrationResponse struct {
@@ -63,7 +65,11 @@ func handleManagement(req managementRequest) managementResponse {
 		}
 		return accountsPageResponse()
 	}
-	if method := strings.ToUpper(strings.TrimSpace(req.Method)); method != "" && method != http.MethodGet {
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	if path == runtimeManagementPath && method == http.MethodPost {
+		return manageRuntime(req.Body)
+	}
+	if method != "" && method != http.MethodGet {
 		return jsonManagementResponse(http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	}
 	refresh := false
@@ -72,6 +78,8 @@ func handleManagement(req managementRequest) managementResponse {
 	}
 
 	switch path {
+	case runtimeManagementPath:
+		return jsonManagementResponse(http.StatusOK, agy.Runtime())
 	case proxyManagementPath:
 		return jsonManagementResponse(http.StatusOK, agy.CurrentConfig().ProxyStatus())
 	case limitsManagementPath:
@@ -102,6 +110,29 @@ func handleManagement(req managementRequest) managementResponse {
 		}
 	}
 	return jsonManagementResponse(status, report)
+}
+
+// Accept exactly one action. In particular, the browser cannot supply a
+// release URL, executable path, command, version or proxy configuration.
+func manageRuntime(body []byte) managementResponse {
+	invalid := func() managementResponse {
+		return jsonManagementResponse(http.StatusBadRequest, map[string]string{"error": "invalid_action"})
+	}
+	if len(body) > 128 || !json.Valid(body) {
+		return invalid()
+	}
+	d := json.NewDecoder(bytes.NewReader(body))
+	open, _ := d.Token()
+	key, _ := d.Token()
+	var action string
+	if open != json.Delim('{') || key != "action" || d.Decode(&action) != nil || d.More() {
+		return invalid()
+	}
+	if err := agy.StartRuntime(action); err != nil {
+		e := agy.AsError(err)
+		return jsonManagementResponse(e.HTTPStatus, map[string]string{"error": e.Code})
+	}
+	return jsonManagementResponse(http.StatusAccepted, map[string]string{"action": action})
 }
 
 func firstQueryValue(query map[string][]string, key string) string {

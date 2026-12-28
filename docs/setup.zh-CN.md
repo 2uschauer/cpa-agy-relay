@@ -2,7 +2,7 @@
 
 [中文首页](../README.zh-CN.md) · [使用参考](reference.zh-CN.md) · [English](setup.md)
 
-使用支持动态库插件的 CPA v8。Linux 的 `no-plugin` 构建无法加载插件。先在运行 CPA 的环境中安装[官方 Antigravity CLI](https://antigravity.google/product/antigravity-cli)。Docker 用户请先检查[容器路径和持久化存储](#docker)。
+使用支持动态库插件的 CPA v8。Linux 的 `no-plugin` 构建无法加载插件。Docker 用户请先配置[容器挂载](#docker)。Linux（glibc）和 macOS 的 AMD64、ARM64 环境可在账号页安装[官方 Antigravity CLI](https://antigravity.google/product/antigravity-cli)。
 
 ## 1. 安装插件
 
@@ -10,13 +10,17 @@
 
 ![商店中的 AgyRelay 安装按钮](images/zh-install.png)
 
-## 2. 确认 agy 路径
+## 2. 安装或复用 agy
 
-打开 **插件 → 已安装**，启用 AgyRelay，点击齿轮。若 CPA 可以通过 `PATH` 找到 `agy`，保留默认值即可。
+打开 **插件 → 已安装**，启用 AgyRelay。将 `binary_path` 保持为默认值 `agy`。
 
 ![已安装列表中的启用开关和设置齿轮](images/zh-edit-plugin.png)
 
-在 Linux 或 macOS 上可运行 `command -v agy` 确认路径。将可执行文件的完整路径填入 `binary_path` 并保存。初次配置可以留空 `workdir`。
+在同一站点勾选「记住密码」登录管理面板。打开 **AgyRelay accounts**，核对平台和挂载状态。如需代理，先设置 CPA 网络代理并打开 **使用 CPA 代理**。点击 **安装 agy**，等页面显示版本号。插件会校验官方安装包，安装过程中可以离开页面。
+
+![容器已挂载，可以点击安装 agy](images/zh-cli-install.png)
+
+如果已在 CPA 所在环境手动安装 CLI，插件会优先使用找到的程序。也可以打开齿轮，将 `binary_path` 设为容器内的完整路径。插件不会覆盖外部安装。
 
 ![填写 binary_path 并保存](images/zh-agy-path.png)
 
@@ -32,7 +36,22 @@
 
 ## Docker
 
-运行 `docker exec <容器名> sh -c 'command -v agy'`，确认容器内可执行文件的路径。请为 CPA 的 `auth-dir` 和插件的 `accounts_dir` 分别配置持久化存储，例如 `/data/auth` 和 `/data/agy-accounts`。把账号主目录放到 `auth-dir` 内会让 CPA 扫描到 CLI 的内部文件。[已有账号的迁移说明](reference.zh-CN.md#多账号管理)
+使用支持插件的 CPA 镜像。保留已有的配置、`auths`、插件和日志挂载，在 CPA 服务的 `volumes` 下**追加一行**。
+
+```yaml
+- ./agy-relay:/agy-relay
+```
+
+宿主机上的 `./agy-relay` 要允许 CPA 进程读写、执行和创建硬链接。只允许可信用户访问，避免放入代码仓库或公开备份。已有容器请先看下方迁移说明。新部署运行 `docker compose up -d`，打开账号页确认显示「已挂载 /agy-relay」，然后[安装 CLI](#2-安装或复用-agy)。
+
+![未挂载时的 Compose 配置提示](images/zh-cli-mount.png)
+
+- `/agy-relay/bin/agy` 是当前程序，`versions/` 保留历史版本，`runtime.json` 记录托管状态。检查版本可直接执行 `docker compose exec cli-proxy-api /agy-relay/bin/agy --version`，服务名按实际替换。
+- `accounts/<账号>/.gemini/` 存放该账号的 CLI 登录和会话数据，`config/conversation.key` 用于签名，`cache/` 存放模型缓存。**CPA 的 `auth-dir` 仍需单独持久化**，其中的注册文件记录账号状态和 HOME。禁止把运行数据放进 `auth-dir`。
+- 面板根据容器内可见的挂载表进行判断。临时卷、只读卷和 `noexec` 卷会有提示。重建时仍需复用同一个宿主机目录或命名卷。插件不会更改宿主机 Docker 配置。
+- 停写后一起备份整个运行目录、CPA 的 `auth-dir` 和外部账号目录。使用保留硬链接、隐藏文件和权限的工具（如 tar），恢复时保持相同的容器内路径。若把 `bin/agy` 和对应版本恢复成两个独立文件，面板会按手动安装处理，避免覆盖。
+
+**从旧容器升级**　删除旧容器前，先停写并备份 CPA 的 `auth-dir`、所有账号的原 HOME 和已有签名密钥（通常为 `/root/.config/cpa-agy-relay/conversation.key`）。保留原路径的挂载最容易继续使用旧会话。原密钥仍可见时，首次需要签名会自动复制它并保留原件。若旧容器要先被删除，提前把密钥放到新卷的 `config/conversation.key`，权限设为 `0600`，不要覆盖已有密钥。新挂载不会自动搬迁账号。[手动迁移账号](reference.zh-CN.md#多账号管理) · [管理 CLI 版本](reference.zh-CN.md#管理-cli-版本)
 
 ## Windows
 
@@ -59,7 +78,7 @@ plugins:
   configs:
     cpa-agy-relay:
       enabled: true
-      binary_path: "/opt/agy/bin/agy"
+      binary_path: "agy"
 ```
 
 ## 从源码构建

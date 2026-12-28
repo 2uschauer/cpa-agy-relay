@@ -14,7 +14,7 @@ The executor advertises CPA’s `responses` and `codex` format names for the sam
 
 Use full input history or the signed `conversation_id` to continue. AgyRelay supports foreground, stateless generation. Codex may include OpenAI-hosted `web_search` with every request. AgyRelay skips this optional declaration and keeps the client tools available. A request that requires hosted search returns HTTP 400. Stored Responses (`previous_response_id`), opaque reasoning replay and hosted `file_search` also return a request error. JSON output constraints are passed to agy and checked locally. For a requested output-token cap, the relay prompts agy and checks the returned usage. These constraints can delay streamed text until the turn finishes.
 
-If you previously used the seed plugin, add AgyRelay under its own config key and use a separate account directory (the panel defaults to `~/.agy-relay-accounts`). Select `agy-relay/<model>` in your client. Start a new chat after switching providers because active MCP calls and conversation signing keys belong to the plugin that created them.
+If you previously used the seed plugin, add AgyRelay under its own config key and use a separate account directory (the panel defaults to `/agy-relay/accounts` in containers and `~/.agy-relay-accounts` on native hosts). Select `agy-relay/<model>` in your client. Start a new chat after switching providers because active MCP calls and conversation signing keys belong to the plugin that created them.
 
 ## Example request
 
@@ -133,7 +133,7 @@ curl http://127.0.0.1:8317/v1/chat/completions \
 
 This starts a new native session on a different eligible account. It replays only the context you supply; it does not move files, settings, or native session state. Save the **replacement** `conversation_id` and omit the handoff header on later turns. If no other account can serve the model, the request fails rather than starting over on the original account. The management page manages accounts, not chats; a chat client can use this API to offer its own handoff action.
 
-Account-bound IDs are signed by this proxy. Keep its user-config `cpa-agy-relay/conversation.key` file across reinstalls or moves if you need existing IDs to work, along with the original account homes. CLIProxyAPI currently activates only one scheduler plugin; AgyRelay's scheduler must be active for reliable account selection on native resumes and handoffs.
+Account-bound IDs are signed by this proxy. Keep `data_dir/config/conversation.key` and the original account homes across reinstalls or moves. Native installations without a data directory continue to use `cpa-agy-relay/conversation.key` under the user configuration directory. CLIProxyAPI currently activates only one scheduler plugin; AgyRelay's scheduler must be active for reliable account selection on native resumes and handoffs.
 
 ### Reasoning Effort
 
@@ -147,7 +147,7 @@ Reasoning effort can be configured via:
 
 ## Configuration
 
-Configure AgyRelay in the CPA panel or in `config.yaml`. This example sets the CLI path inside a container and keeps the other defaults.
+Configure AgyRelay in the CPA panel or in `config.yaml`. For [Docker deployments](setup.md#docker), keep the default `binary_path` to install the CLI from the accounts page.
 
 ```yaml
 plugins:
@@ -156,14 +156,15 @@ plugins:
   configs:
     cpa-agy-relay:
       enabled: true
-      binary_path: "/opt/agy/bin/agy"
+      binary_path: "agy"
 ```
 
 All fields below belong under `plugins.configs.cpa-agy-relay`. You can omit fields marked “empty”.
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `binary_path` | `agy` | Official Antigravity CLI executable or absolute path. |
+| `binary_path` | `agy` | Find a system or managed CLI. An explicit custom path takes precedence even when missing. |
+| `data_dir` | empty | Defaults to `/agy-relay` in containers. Set an absolute path outside CPA’s `auth-dir` for the managed CLI, new account homes, signing key and model cache. |
 | `use_cpa_proxy` | `false` | Route server requests for every account through [CPA's proxy](#use-the-cpa-proxy). Requires a valid CPA proxy URL when enabled. |
 | `workdir` | empty | Base directory for media handling and session scoping. ACP processes and sessions use private directories. |
 | `request_timeout` | `30m` | Time budget for an ACP turn or a native MCP tool chain. Use a positive duration. |
@@ -187,15 +188,24 @@ All fields below belong under `plugins.configs.cpa-agy-relay`. You can omit fiel
 | `mcp_max_concurrent` | `4` | Maximum live native MCP chains across all accounts in this plugin process. Use a positive integer. |
 | `mcp_max_concurrent_per_account` | `0` | Maximum live native MCP chains per resolved AGY home. Use a nonnegative integer. Zero applies only the global limit. |
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
-| `accounts_dir` | empty | Holds one agy home per account. Panel logins default to `~/.agy-relay-accounts`. Keep this directory outside CPA's `auth-dir`. See [Multiple accounts](#multiple-accounts). |
+| `accounts_dir` | empty | Holds one agy home per account. An explicit value takes precedence. New panel logins use `data_dir/accounts` or `~/.agy-relay-accounts` on a native host without a data directory. Keep this directory outside CPA's `auth-dir`. See [Multiple accounts](#multiple-accounts). |
+
+### Manage CLI versions
+
+Open **AgyRelay accounts** to see the platform, installation source, path and current version. Opening the page only inspects the local CLI. When `binary_path` is `agy`, AgyRelay searches `PATH` and standard locations before using the managed entry. Manual installations allow version checks only. On a native host without `data_dir`, the managed entry is `~/.agy-relay/bin/agy` and existing homes, keys and cache locations stay unchanged.
+
+- **Install agy** fetches Google’s HTTPS release manifest, verifies the download against its SHA-512 checksum and checks `agy --version` in an empty HOME. A failed install leaves the active CLI in place.
+- **Check for updates** only retrieves release information. Update when a new version is available. **Reinstall** downloads the latest official release again. AgyRelay sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for managed installations. Manual installations keep their original update behavior.
+- **Switch back** verifies the previous local executable and its version before reactivating it. Switching affects the executable only. Account data changes made by the upstream CLI remain in place. Back up first and avoid switching during active requests or sign-in.
+- The authenticated management endpoint is `/v0/management/agy-relay/runtime`. `GET` reads local status. `POST` accepts a JSON object with a single `action` field set to `check`, `install`, `update`, `reinstall` or `rollback`. After HTTP 202, use `GET` to read `running`, `phase`, `percent` and `error`. Concurrent operations receive HTTP 409.
 
 ### Use the CPA proxy
 
 1. Set the proxy URL in CPA's network settings (`requests.proxy-url`). HTTP, HTTPS, SOCKS5 and SOCKS5H are supported. For example, a Docker Desktop container that can reach a proxy on its host can use `socks5://host.docker.internal:7890`. Inside a container, `127.0.0.1` points to the container itself.
-2. Turn on **Use CPA proxy** in **AgyRelay accounts**, or enable `use_cpa_proxy` in **Plugins → Installed → AgyRelay → Edit configuration** and save. Both controls change the same setting for all accounts. With the default setting off, `agy` inherits CPA's process environment and the plugin downloads remote attachments directly.
+2. Turn on **Use CPA proxy** in **AgyRelay accounts**, or enable `use_cpa_proxy` in **Plugins → Installed → AgyRelay → Edit configuration** and save. Both controls change the same setting for all accounts. With the default setting off, `agy` inherits CPA’s process environment, CLI checks and downloads honor standard HTTP proxy environment variables, and the plugin downloads remote attachments directly.
 3. Check the protocol and address on the accounts page before signing in or refreshing usage. **Configured** means the plugin received a valid URL. Reachability depends on the machine or container running CPA.
 
-When enabled, the proxy covers server-side Google code exchange, token refresh by `agy`, model discovery, inference, quota checks and remote attachment downloads. A proxy supplied by CPA for one OAuth session applies only to that sign-in. Browser authorization, tools run by your client and loopback MCP traffic are unaffected. For attachments, the server still resolves each destination and checks every address on every redirect to block private targets.
+When enabled, the proxy covers CLI version checks and package downloads, server-side Google code exchange, token refresh by `agy`, model discovery, inference, quota checks and remote attachment downloads. A proxy supplied by CPA for one OAuth session applies only to that sign-in. Browser authorization, tools run by your client and loopback MCP traffic are unaffected. For attachments, the server still resolves each destination and checks every address on every redirect to block private targets.
 
 The plugin blocks outbound requests while waiting for CPA's settings or if the URL is missing or invalid. Proxy errors do not trigger a direct retry. Changing the switch or proxy endpoint retires existing `agy` processes and can interrupt active requests. Restart any unfinished sign-in. Use a trusted proxy and review the [security notes](../SECURITY.md#outbound-proxy).
 
@@ -264,7 +274,7 @@ agy keeps its login, settings and conversations in `$HOME/.gemini/antigravity-cl
 
 **Keep `accounts_dir` outside CPA's `auth-dir`.** Using the same directory or a subdirectory lets CPA's recursive JSON scan pick up internal agy files. The OAuth panel may then show extra accounts marked `module` or `Unknown`. AgyRelay logs a warning when it detects this layout and leaves the files in place.
 
-With Docker or Oh My CPA, mount persistent storage for both directories. For example, use `/data/auth` for `auth-dir` and `/data/agy-accounts` for `accounts_dir` on the same volume. To move existing accounts, stop CPA, move the agy account homes, update `accounts_dir` and the `home` field in each affected `agy-relay-*.json` file under `auth-dir`, then restart CPA.
+With [Docker](setup.md#docker), keep the existing CPA `auth-dir` mount and add a separate `/agy-relay` volume. A change to `data_dir` or `accounts_dir` affects new homes. Existing accounts still use their registered `home`. To migrate, stop CPA, back up both locations, copy each complete home including hidden files, and update the `home` field of each affected `agy-relay-*.json` file and any explicit `accounts_dir` before restarting CPA. A home path change affects session affinity and may require starting a new chat with the prior history.
 
 ### Adding accounts from the CLIProxyAPI panel
 
@@ -275,7 +285,7 @@ The plugin adds an **AgyRelay accounts** entry to the management panel's sidebar
 
 An **AgyRelay** provider entry also appears on the panel's OAuth login page. It runs the same flow, but the panel's callback box there expects the full `antigravity.google/oauth-callback` URL rather than just the code, so the sidebar page is the easier way.
 
-Behind the scenes the plugin starts the official `agy` sign-in in a new home under `accounts_dir` (default `~/.agy-relay-accounts`) and types the pasted code into it. The tokens are exchanged and stored by `agy` itself; the plugin never sees them. CLIProxyAPI then saves an auth file pointing at the new home. Adding accounts from the panel requires Linux or macOS.
+Behind the scenes the plugin starts the official `agy` sign-in in a new home under the configured account directory and types the pasted code into it. The CLI exchanges and stores its own tokens. CLIProxyAPI then saves an auth file pointing at the new home. Adding accounts from the panel requires Linux or macOS.
 
 The accounts page uses a remembered management-panel login on the same origin. It accepts the current CPAMC `enc::v2::` storage format and its legacy format. Open the management panel with **Remember password** enabled to use the accounts sidebar.
 

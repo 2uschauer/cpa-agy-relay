@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/longafterx/cpa-agy-relay/internal/cliinstall"
 )
 
 const (
@@ -55,27 +57,54 @@ func SessionHome(home string) string {
 // config directory can't mint IDs with two different keys.
 func conversationKey() ([]byte, error) {
 	base, err := os.UserConfigDir()
-	if err != nil {
+	root := CurrentConfig().DataDir
+	if err != nil && root == "" {
 		return nil, err
 	}
 	dir := filepath.Join(base, PluginID)
+	legacy := ""
+	if root != "" {
+		if err == nil {
+			legacy = filepath.Join(dir, "conversation.key")
+		}
+		dir, err = cliinstall.EnsureDir(root, "config")
+		if err != nil {
+			return nil, err
+		}
+	}
 	path := filepath.Join(dir, "conversation.key")
-	readKey := func() ([]byte, error) {
+	readKey := func(path string) ([]byte, error) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() != sha256.Size {
+			return nil, errors.New("invalid conversation key file")
+		}
 		key, err := os.ReadFile(path)
 		if err == nil && len(key) != sha256.Size {
 			return nil, errors.New("invalid conversation key length")
 		}
 		return key, err
 	}
-	if key, err := readKey(); !errors.Is(err, os.ErrNotExist) {
+	if key, err := readKey(path); !errors.Is(err, os.ErrNotExist) {
 		return key, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	key := make([]byte, sha256.Size)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
+	var key []byte
+	if legacy != "" {
+		key, err = readKey(legacy)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if key == nil {
+		key = make([]byte, sha256.Size)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
 	}
 	tmp, err := os.CreateTemp(dir, ".conversation-key-*")
 	if err != nil {
@@ -88,7 +117,7 @@ func conversationKey() ([]byte, error) {
 		return nil, err
 	}
 	if err := os.Link(tmp.Name(), path); errors.Is(err, os.ErrExist) {
-		return readKey()
+		return readKey(path)
 	} else if err != nil {
 		return nil, err
 	}

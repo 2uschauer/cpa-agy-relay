@@ -12,7 +12,7 @@
 
 模型请求统一通过 ACP（Agent Client Protocol）发送。同账号的普通问答、原生工具调用和模型发现共用常驻的 `agy acp` 进程，长提示词在同一个会话中分段发送。默认通过 MCP 提供客户端工具，大目录也保留原生调用。客户端负责每一项的授权和执行。
 
-从 seed 插件迁移时，使用新配置键 `cpa-agy-relay`，并为 AgyRelay 分配独立的账号目录。面板默认将账号保存在 `~/.agy-relay-accounts`。切换客户端的模型前缀后请新建对话，原插件的 MCP 调用和会话签名密钥仍属于原插件。
+从 seed 插件迁移时，使用新配置键 `cpa-agy-relay`，并为 AgyRelay 分配独立的账号目录。容器内新账号默认写入 `/agy-relay/accounts`，原生部署默认写入 `~/.agy-relay-accounts`。切换客户端的模型前缀后请新建对话，原插件的 MCP 调用和会话签名密钥仍属于原插件。
 
 ## 发送请求
 
@@ -125,7 +125,7 @@ curl http://127.0.0.1:8317/v1/chat/completions \
 
 插件在另一个符合条件的账号上新建原生会话，用请求中提供的历史或摘要恢复上下文。文件、设置和原生会话状态保留在原账号。请保存响应返回的**新 `conversation_id`**，后续请求省略换账号的请求头。如果没有其他可用账号，请求会失败。客户端可以用这个接口实现会话切换，管理面板只提供账号管理功能。
 
-代理使用用户配置目录下的 `cpa-agy-relay/conversation.key` 为账号绑定的会话 ID 签名。重装或迁移时，要继续使用既有 ID，需要同时保留该文件和原账号的主目录。CPA 同时只启用一个调度器插件，原生会话续接和跨账号切换需要启用 AgyRelay 的调度器才能可靠地选择账号。
+插件使用 `data_dir/config/conversation.key` 为账号绑定的会话 ID 签名。未设置数据目录的原生部署继续使用用户配置目录下的 `cpa-agy-relay/conversation.key`。重装或迁移时，要继续使用既有 ID，需要同时保留该文件和原账号的主目录。CPA 同时只启用一个调度器插件，原生会话续接和跨账号切换需要启用 AgyRelay 的调度器才能可靠地选择账号。
 
 ### 推理强度
 
@@ -140,7 +140,7 @@ curl http://127.0.0.1:8317/v1/chat/completions \
 
 ## 配置项
 
-除管理面板外，也可以通过 CPA 的 `config.yaml` 配置插件。下面示例为运行 CPA 的容器指定了 `agy` 的位置，其他选项使用默认值。
+除管理面板外，也可以通过 CPA 的 `config.yaml` 配置插件。下面是[容器部署](setup.zh-CN.md#docker)的示例。保留默认的 `binary_path` 即可在账号页安装 CLI。
 
 ```yaml
 plugins:
@@ -149,14 +149,15 @@ plugins:
   configs:
     cpa-agy-relay:
       enabled: true
-      binary_path: "/opt/agy/bin/agy"
+      binary_path: "agy"
 ```
 
 所有字段都位于 `plugins.configs.cpa-agy-relay` 下。下表中的「空」表示可以省略该项。
 
 | 字段 | 默认值 | 用途 |
 | --- | --- | --- |
-| `binary_path` | `agy` | 官方 Antigravity CLI 的可执行文件名或绝对路径。 |
+| `binary_path` | `agy` | 默认查找系统安装和托管入口。自定义路径优先，即使路径不存在也不会被自动替换。 |
+| `data_dir` | 空 | 容器默认 `/agy-relay`。可指定独立的绝对目录，存放托管 CLI、新账号、签名密钥和模型缓存。请放在 CPA 的 `auth-dir` 之外。 |
 | `use_cpa_proxy` | `false` | 所有账号的服务端请求使用 [CPA 的代理](#使用-cpa-代理)。开启后须提供有效的 CPA 代理 URL。 |
 | `workdir` | 空 | 用于媒体处理与区分会话。ACP 进程和会话使用专用临时目录。 |
 | `acp_max_processes` | `1` | 单个插件实例在所有账号上同时启动的 `agy acp` 进程上限，须为正整数。 |
@@ -180,15 +181,24 @@ plugins:
 | `max_prompt_action` | `split` | `split` 接受长提示词，`error` 对超过字节上限的请求返回 HTTP 413。上限非零时，两者都会对超过 112 KiB 的已接受文本分段。 |
 | `stream_keepalive_interval` | `15s` | `agy` 开始处理一轮请求后，等待期间按此间隔发送内容为 `""` 的流式增量，避免客户端或反向代理空闲超时。最短 `15s`，`0s` 关闭。 |
 | `conv_debug_file` | 空 | 记录 ACP 会话指纹查找与保存过程的 JSONL 文件路径。日志含消息片段，建议只在短时排障时开启。 |
-| `accounts_dir` | 空 | 每个账号各占一个子目录。面板添加账号时默认使用 `~/.agy-relay-accounts`。请放在 CPA 的 `auth-dir` 之外。详见[多账号管理](#多账号管理)。 |
+| `accounts_dir` | 空 | 每个账号各占一个子目录。优先使用显式设置。否则新账号写入 `data_dir/accounts`，未设置数据目录的原生部署使用 `~/.agy-relay-accounts`。请放在 CPA 的 `auth-dir` 之外。详见[多账号管理](#多账号管理)。 |
+
+### 管理 CLI 版本
+
+打开 **AgyRelay accounts**，查看平台、来源、路径和已安装版本。打开页面只读取本地版本。若 `binary_path` 保留为 `agy`，插件会先查找 `PATH` 和常用安装目录，找不到时使用托管入口。手动安装的 CLI 只提供版本检查。原生部署未设置 `data_dir` 时，托管 CLI 位于 `~/.agy-relay/bin/agy`，原有账号、密钥和缓存的位置不变。
+
+- **安装 agy** 从 Google 官方 HTTPS 发布清单下载当前版本，检查 SHA-512，在临时 HOME 中验证 `agy --version`。失败时原 CLI 继续可用。
+- **检查更新** 只获取版本信息。发现新版本后可选择在线更新。**重新安装** 会重新下载官方最新版。托管 CLI 使用 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，手动安装保留原更新方式。
+- **本地切回** 会再次校验上一个托管版本的文件和版本号，无需下载。回退只切换程序，无法撤销上游 CLI 对账号数据的更改。操作前请备份，并避开正在处理的请求和登录。
+- 管理 API 使用 `/v0/management/agy-relay/runtime`。`GET` 返回本地状态。`POST` 的 JSON 只接受 `action`，值可以为 `check`、`install`、`update`、`reinstall` 或 `rollback`。收到 HTTP 202 后，用 `GET` 查看 `running`、`phase`、`percent` 和 `error`。并发冲突返回 HTTP 409。
 
 ### 使用 CPA 代理
 
 1. 在 CPA 的 **配置面板 → 网络配置** 设置代理 URL（`requests.proxy-url`）。支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。例如在能访问宿主机代理的 Docker Desktop 容器里，可以填 `socks5://host.docker.internal:7890`。容器里的 `127.0.0.1` 指向容器自身。
-2. 在 **AgyRelay accounts** 打开 **使用 CPA 代理**，或在 **插件 → 已安装 → AgyRelay → 编辑配置** 启用 `use_cpa_proxy` 并保存。两个入口修改同一项，影响所有账号。开关默认关闭，此时 `agy` 继承 CPA 进程的环境变量，远程附件沿用原来的直连方式。
+2. 在 **AgyRelay accounts** 打开 **使用 CPA 代理**，或在 **插件 → 已安装 → AgyRelay → 编辑配置** 启用 `use_cpa_proxy` 并保存。两个入口修改同一项，影响所有账号。开关默认关闭，此时 `agy` 继承 CPA 进程的环境变量，CLI 检查和下载遵循系统 HTTP 代理环境变量，远程附件沿用原来的直连方式。
 3. 确认账号页显示预期的协议和地址，再添加账号或刷新额度。「已配置」只表示插件收到了格式有效的地址，实际连通性取决于 CPA 所在机器或容器。
 
-开启后，服务端的 Google 授权码交换、由 `agy` 执行的令牌刷新、模型发现、推理、额度查询和远程附件下载使用代理。CPA 为单次 OAuth 登录指定的代理仅用于该次登录。浏览器中的授权页面、客户端执行的工具和本地 MCP 回环通信不受此开关影响。下载附件时，插件仍在服务端解析域名并检查每一跳的所有 IP，拒绝内网目标。
+开启后，CLI 版本检查与安装包下载、服务端的 Google 授权码交换、由 `agy` 执行的令牌刷新、模型发现、推理、额度查询和远程附件下载使用代理。CPA 为单次 OAuth 登录指定的代理仅用于该次登录。浏览器中的授权页面、客户端执行的工具和本地 MCP 回环通信不受此开关影响。下载附件时，插件仍在服务端解析域名并检查每一跳的所有 IP，拒绝内网目标。
 
 等待 CPA 下发配置、代理地址为空或无效时，插件暂停外网请求。代理连接失败时不会自动改为直连。修改开关或切换代理地址会回收旧的 `agy` 进程，可能中断正在进行的请求。尚未完成的登录需要重新发起。请仅使用可信代理，参阅[安全说明](../SECURITY.md#outbound-proxy)。
 
@@ -256,7 +266,7 @@ CPA 额度页加载和手动刷新都会调用 `quota.fetch`。插件每次都�
 
 **不要将 `accounts_dir` 设为 CPA 的 `auth-dir` 或其子目录。** CPA 会递归扫描其中的 JSON 文件，可能把 `agy` 的内部文件识别为 OAuth 账号，导致面板多出 `module` 或 `Unknown` 条目。AgyRelay 检测到目录冲突时只记录警告，不会自动移动文件。
 
-使用 Docker 或 Oh My CPA 时，两个目录可以共用一个持久化卷。例如，将 `auth-dir` 设为 `/data/auth`，将 `accounts_dir` 设为 `/data/agy-accounts`。迁移已有账号时，先停止 CPA，移动各个 `agy` 账号主目录，修改 `accounts_dir`，并更新 `auth-dir` 下对应 `agy-relay-*.json` 文件中的 `home` 路径，再启动 CPA。
+[Docker 部署](setup.zh-CN.md#docker)时，保留 CPA 的 `auth-dir` 挂载，再单独挂载 `/agy-relay`。更改 `data_dir` 或 `accounts_dir` 只影响新账号的位置，已有账号继续使用注册文件中的 `home`。若需要迁移，先停止 CPA，备份两处数据并复制完整的账号目录（含隐藏文件），更新受影响的 `agy-relay-*.json` 中的 `home` 及显式设置的 `accounts_dir`，再启动 CPA。更改账号主目录路径会改变会话绑定，旧会话可能需要携带历史重新发起。
 
 ### 在管理面板中添加账号
 

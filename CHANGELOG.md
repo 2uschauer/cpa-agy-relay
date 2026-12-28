@@ -4,6 +4,8 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Manage the official CLI from the accounts page. Check for updates, install, reinstall or switch back to a verified local version. Checks and downloads honor `use_cpa_proxy`. Existing manual CLI paths stay in place.
+- Add a Docker data directory at `/agy-relay` for managed binaries, new account homes, the conversation signing key and model caches. The page reports mount issues. Existing CPA credential registrations and explicit account directories remain authoritative.
 - Add an opt-in `use_cpa_proxy` switch to plugin settings and the accounts page for server-side sign-in, model discovery, inference, quota checks and remote attachments. Changing the route retires active CLI processes.
 - Send streaming ACP and MCP measurements with the terminal event so CPA retains them even when it finishes the request before the stream closes.
 - Share an ACP resident across text, model discovery and native tool sessions for one account home. Set `acp_max_processes` (default `1`), `acp_idle_timeout` (`5m`) and `acp_process_wait_timeout` (`5s`) independently of MCP concurrency.

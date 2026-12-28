@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
+	"github.com/longafterx/cpa-agy-relay/internal/cliinstall"
 	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
@@ -213,6 +214,9 @@ func accountsDirFor(cfg agy.Config) (string, error) {
 	if cfg.AccountsDir != "" {
 		return cfg.AccountsDir, nil
 	}
+	if cfg.DataDir != "" {
+		return filepath.Join(cfg.DataDir, "accounts"), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return "", errors.New("cannot determine a directory for account homes; set accounts_dir")
@@ -231,7 +235,12 @@ func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
 	if err != nil {
 		return authLoginStartResponse{}, err
 	}
-	if err := os.MkdirAll(accountsDir, 0o700); err != nil {
+	if cfg.DataDir != "" && cfg.AccountsDir == "" {
+		_, err = cliinstall.EnsureDir(cfg.DataDir, "accounts")
+	} else {
+		err = os.MkdirAll(accountsDir, 0o700)
+	}
+	if err != nil {
 		return authLoginStartResponse{}, fmt.Errorf("create accounts_dir: %w", err)
 	}
 	suffix := make([]byte, 3)
@@ -258,7 +267,7 @@ func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
 		return authLoginStartResponse{}, err
 	}
 
-	cmd := exec.CommandContext(s.route, agy.ResolveBinaryPath(cfg.BinaryPath))
+	cmd := exec.CommandContext(s.route, cfg.CLIPath())
 	cmd.Cancel = func() error {
 		process.KillTree(cmd)
 		return nil

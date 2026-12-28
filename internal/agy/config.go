@@ -12,10 +12,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/longafterx/cpa-agy-relay/internal/cliinstall"
 )
 
 type Config struct {
 	BinaryPath                 string
+	DataDir                    string
 	UseCPAProxy                bool
 	proxy                      cpaProxy
 	route                      context.Context
@@ -111,7 +114,7 @@ func installConfigLocked(cfg Config) {
 	old := configState.value
 	routeChanged := old.UseCPAProxy != cfg.UseCPAProxy || !old.proxy.sameEndpoint(cfg.proxy)
 	cfg.route = old.route
-	if routeChanged || cfg.route == nil {
+	if routeChanged || old.DataDir != cfg.DataDir || old.BinaryPath != cfg.BinaryPath || cfg.route == nil {
 		if configState.cancelRoute != nil {
 			configState.cancelRoute()
 		}
@@ -119,7 +122,7 @@ func installConfigLocked(cfg Config) {
 	}
 	configState.value = cfg
 	var detached []*acpClient
-	if routeChanged || acpSettingsChanged(old, cfg) {
+	if routeChanged || old.DataDir != cfg.DataDir || acpSettingsChanged(old, cfg) {
 		detached = detachACPGeneration()
 	}
 	if old.ACPIdleTimeout != cfg.ACPIdleTimeout || old.ACPMaxProcesses != cfg.ACPMaxProcesses || old.ACPRecycleAfterSessions != cfg.ACPRecycleAfterSessions {
@@ -165,6 +168,13 @@ func (cfg Config) ApplyCommandEnv(cmd *exec.Cmd) error {
 	}
 	if cfg.UseCPAProxy {
 		cmd.Env = cfg.proxy.environment(cmd.Environ())
+	}
+	// The CLI normally replaces itself in the background. Only the managed
+	// entry should stay pinned to the version selected on the accounts page.
+	if root := cfg.RuntimeDir(); root != "" && cmd.Path == filepath.Join(root, "bin", "agy") {
+		if state, err := cliinstall.Inspect(root); err == nil && state.Current.Version != "" {
+			cmd.Env = append(cmd.Environ(), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+		}
 	}
 	if cfg.AccountHome == "" {
 		return nil
@@ -266,6 +276,30 @@ func getBinarySearchDirectories() []string {
 	return dirs
 }
 
+// RuntimeDir is also available to native installations without changing
+// the existing native locations of account homes, keys and caches.
+func (cfg Config) RuntimeDir() string {
+	if cfg.DataDir != "" {
+		return cfg.DataDir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, "."+ProviderID)
+}
+
+// CLIPath keeps explicit paths and existing system installations authoritative.
+func (cfg Config) CLIPath() string {
+	path := ResolveBinaryPath(cfg.BinaryPath)
+	if path == "agy" && (cfg.BinaryPath == "" || cfg.BinaryPath == "agy") {
+		if local := cliinstall.LocalBinary(cfg.RuntimeDir()); local != "" {
+			return local
+		}
+	}
+	return path
+}
+
 func ResolveBinaryPath(path string) string {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" {
@@ -361,6 +395,9 @@ func ValidateWorkdir(dir string) (string, error) {
 
 func ParseConfig(raw []byte) (Config, error) {
 	cfg := DefaultConfig()
+	if cliinstall.InContainer() {
+		cfg.DataDir = cliinstall.ContainerDir
+	}
 	if len(raw) == 0 {
 		return cfg, nil
 	}
@@ -516,6 +553,13 @@ func ParseConfig(raw []byte) (Config, error) {
 			cfg.ACPToolTransport = value
 		case "conv_debug_file":
 			cfg.ConvDebugFile = expandHome(value)
+		case "data_dir":
+			cleaned, err := ValidateWorkdir(value)
+			if err != nil || !filepath.IsAbs(expandHome(value)) || filepath.Dir(cleaned) == cleaned ||
+				ValidateBinaryPath(filepath.Join(cleaned, "bin", "agy")) != nil {
+				return Config{}, fmt.Errorf("line %d: data_dir must be an absolute directory other than the filesystem root", lineNo+1)
+			}
+			cfg.DataDir = cleaned
 		case "accounts_dir":
 			cleaned, err := ValidateWorkdir(value)
 			if err != nil {

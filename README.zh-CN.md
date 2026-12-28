@@ -8,15 +8,15 @@
 
 ## 快速开始
 
-需要支持动态库插件的 **CPA v8**。请先在运行 CPA 的机器或容器里安装[官方 Antigravity CLI](https://antigravity.google/product/antigravity-cli)。
+需要支持动态库插件的 **CPA v8**。Docker 用户请先在 CPA 服务的 `volumes` 下追加 `- ./agy-relay:/agy-relay`，保留原有挂载并重建容器。[已有账号请先备份](docs/setup.zh-CN.md#docker)。
 
 1. **安装插件**　打开 CPA 的 **插件 → 商店**，搜索并安装 **AgyRelay**（`cpa-agy-relay`）。
-2. **确认路径**　在 **插件 → 已安装** 中启用插件。若 CPA 找不到 `agy`，打开齿轮设置，把 `binary_path` 填成完整路径，例如 `/opt/agy/bin/agy`。
-3. **登录 Google**　在同一站点登录 CPA 面板时勾选「记住密码」。打开 **AgyRelay accounts → 添加账号**，完成 Google 登录并粘贴授权码。
+2. **安装 CLI**　在 **插件 → 已安装** 中启用插件。勾选「记住密码」登录同站点的 CPA 面板，打开 **AgyRelay accounts → 安装 agy**。插件会下载并校验 [Google 官方 CLI](https://antigravity.google/product/antigravity-cli)。已有安装会优先使用，也可以在齿轮设置中指定 `binary_path`。
+3. **登录 Google**　打开 **AgyRelay accounts → 添加账号**，完成 Google 登录并粘贴授权码。
 
 面板添加账号支持 Linux 和 macOS。[Windows 手动登录](docs/setup.zh-CN.md#windows) · [Docker 路径和存储](docs/setup.zh-CN.md#docker)
 
-如需通过 CPA 的代理访问 Google，请先设置 CPA 的代理 URL，再到 **AgyRelay accounts** 打开 **使用 CPA 代理**，然后添加账号。该开关默认关闭，作用于所有账号的服务端请求。Google 登录网页仍使用浏览器的网络。[代理设置和适用范围](docs/reference.zh-CN.md#使用-cpa-代理)
+如需通过 CPA 的代理访问 Google，请在安装 CLI 或添加账号前设置 CPA 的代理 URL，并到 **AgyRelay accounts** 打开 **使用 CPA 代理**。该开关默认关闭，作用于 CLI 检查和下载，以及所有账号的服务端请求。Google 登录网页仍使用浏览器的网络。[代理设置和适用范围](docs/reference.zh-CN.md#使用-cpa-代理)
 
 ## 发出第一条请求
 

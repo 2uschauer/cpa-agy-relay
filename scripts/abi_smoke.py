@@ -194,7 +194,8 @@ def main() -> int:
             return call_rc, json.loads(data)
 
         mock_agy = make_mock_agy(root)
-        config = f'binary_path: "{mock_agy}"\nrequest_timeout: 30m\n'.encode()
+        data_dir = root / "runtime"
+        config = f'binary_path: "{mock_agy}"\ndata_dir: "{data_dir}"\nrequest_timeout: 30m\n'.encode()
         rc, registration = call(
             "plugin.register",
             {
@@ -226,6 +227,7 @@ def main() -> int:
         assert fields["request_timeout"]["Default"] == "30m"
         assert fields["use_cpa_proxy"]["Type"] == "boolean"
         assert fields["use_cpa_proxy"]["Default"] is False
+        assert fields["data_dir"]["Default"] == ""
         assert fields["mcp_batch"]["Default"] is False
         assert fields["mcp_result_timeout"]["Default"] == "5m"
         assert fields["acp_max_processes"]["Default"] == 1
@@ -505,6 +507,17 @@ def main() -> int:
 
         rc, management = call("management.register", {})
         routes = management.get("result", {}).get("routes", [])
+        assert {r["Method"] for r in routes if r["Path"] == "/agy-relay/runtime"} == {"GET", "POST"}
+        runtime_path = "/v0/management/agy-relay/runtime"
+        rc, runtime = call("management.handle", {"Method": "GET", "Path": runtime_path})
+        assert rc == 0 and runtime["result"]["StatusCode"] == 200
+        status = json.loads(base64.b64decode(runtime["result"]["Body"]))
+        assert status["data_dir"] == str(data_dir) and status["source"] == "configured", status
+        assert status["version"] == "1.5.23" and not status["running"], status
+        for body, expected in [({"action": "install"}, 409), ({"action": "check", "url": "http://example.invalid"}, 400)]:
+            rc, response = call("management.handle", {"Method": "POST", "Path": runtime_path,
+                "Body": base64.b64encode(json.dumps(body).encode()).decode()})
+            assert rc == 0 and response["result"]["StatusCode"] == expected, response
         if rc != 0 or not any(r.get("Path") == "/agy-relay/limits" for r in routes):
             raise RuntimeError(f"expected /agy-relay/limits management route: {management}")
         rc, limits = call("management.handle", {"Method": "GET", "Path": "/v0/management/agy-relay/limits"})

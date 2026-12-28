@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Reference](reference.md) · [简体中文](setup.zh-CN.md)
 
-Use CPA v8 with dynamic plugin support. The Linux `no-plugin` build cannot load AgyRelay. Install the [official Antigravity CLI](https://antigravity.google/product/antigravity-cli) where CPA runs. For containers, check [Docker paths and storage](#docker) first. The screenshots show the Chinese interface.
+Use CPA v8 with dynamic plugin support. The Linux `no-plugin` build cannot load AgyRelay. For containers, set up [Docker storage](#docker) first. The accounts page can install the [official Antigravity CLI](https://antigravity.google/product/antigravity-cli) on AMD64 and ARM64 Linux with glibc and on macOS. The screenshots show the Chinese interface.
 
 ## 1. Install the plugin
 
@@ -10,13 +10,17 @@ Open **Plugins → Store** in the CPA panel. Search for **AgyRelay**, confirm th
 
 ![Install button for AgyRelay in the CPA store](images/zh-install.png)
 
-## 2. Check the agy path
+## 2. Install or reuse agy
 
-Open **Plugins → Installed**, enable AgyRelay and select the gear icon. Keep the default path if CPA can already find `agy` via `PATH`.
+Enable AgyRelay under **Plugins → Installed**. Leave `binary_path` at its default value, `agy`.
 
 ![AgyRelay settings and enable switch](images/zh-edit-plugin.png)
 
-Run `command -v agy` on Linux or macOS to find the executable. Enter its full path in `binary_path` and save. You can leave `workdir` empty.
+Sign in on the same site with **Remember password** enabled. Open **AgyRelay accounts** and check the platform and mount. If you need a proxy, configure CPA’s network proxy and enable **Use CPA proxy** first. Click **Install agy** and wait for a version number. The plugin verifies the official package. You can leave the page during installation.
+
+![Mounted data directory and Install agy button](images/zh-cli-install.png)
+
+AgyRelay uses an existing CLI if it can find one. You can also open the gear menu and set `binary_path` to its full path inside the container. AgyRelay never replaces a manual installation.
 
 ![The binary_path field and Save button](images/zh-agy-path.png)
 
@@ -32,7 +36,22 @@ On Linux or macOS, sign in to the CPA panel on the same site with **Remember pas
 
 ## Docker
 
-Use `docker exec <container> sh -c 'command -v agy'` to find the executable inside the container. Persist CPA’s `auth-dir` and the plugin’s `accounts_dir` in separate directories, such as `/data/auth` and `/data/agy-accounts`. Keeping the account homes inside `auth-dir` makes CPA scan internal CLI files. See [account migration](reference.md#multiple-accounts).
+Use a CPA image with plugin support. Keep the existing configuration, `auths`, plugin and log mounts. Append **one line** under the CPA service’s `volumes`.
+
+```yaml
+- ./agy-relay:/agy-relay
+```
+
+Give the CPA user read, write and execute access to `./agy-relay` on a filesystem that supports hard links. Restrict access to trusted users and keep it out of source control and public backups. For an existing container, follow the migration instructions below first. For a new deployment, run `docker compose up -d`, confirm **Mounted at /agy-relay** on the accounts page, then [install the CLI](#2-install-or-reuse-agy).
+
+![Compose instructions when a volume is missing](images/zh-cli-mount.png)
+
+- `/agy-relay/bin/agy` is the active executable. `versions/` holds the releases and `runtime.json` tracks the installation. Run `docker compose exec cli-proxy-api /agy-relay/bin/agy --version` with your service name to check the version.
+- `accounts/<account>/.gemini/` holds the CLI’s sign-in and session state. The signing key lives under `config/conversation.key` and model caches under `cache/`. **Persist CPA’s `auth-dir` separately.** Its records track account status and HOME. Keep runtime data outside that directory.
+- The panel inspects the container’s mount table and warns about temporary, read-only and `noexec` mounts. Reuse the same host directory or named volume when recreating the container. AgyRelay does not edit Docker settings on the host.
+- Stop writes and back up the entire runtime directory, CPA’s `auth-dir` and any external account homes together. Use a tool such as tar that preserves hard links, hidden files and permissions. Restore to the same container paths. If the backup treats `bin/agy` and the corresponding version as two independent files, the panel treats the CLI as a manual installation to avoid overwriting it.
+
+**Upgrading an existing container**　Stop writes and back up CPA’s `auth-dir`, each original account HOME and the existing signing key (usually `/root/.config/cpa-agy-relay/conversation.key`) before removing the container. Mount the homes at their original paths to preserve session affinity. If the old key remains visible, the first signing operation copies it and keeps the original. Otherwise, copy it into `config/conversation.key` on the new volume with mode `0600` before startup. Never overwrite an existing key. Adding a volume does not migrate existing accounts. See [account migration](reference.md#multiple-accounts) and [CLI version management](reference.md#manage-cli-versions).
 
 ## Windows
 
@@ -59,7 +78,7 @@ plugins:
   configs:
     cpa-agy-relay:
       enabled: true
-      binary_path: "/opt/agy/bin/agy"
+      binary_path: "agy"
 ```
 
 ## Build from source

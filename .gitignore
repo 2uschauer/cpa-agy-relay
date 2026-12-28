@@ -20,5 +20,6 @@ bin/
 *.swp
 
 # Local config
+/agy-relay/
 .env
 .env.*

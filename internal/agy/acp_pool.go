@@ -70,7 +70,7 @@ func startACP(parent context.Context, cfg Config, resident *acpResident) (*acpCl
 	if err := ValidateBinaryPath(cfg.BinaryPath); err != nil {
 		return nil, NewError("invalid_binary", err.Error(), http.StatusBadRequest)
 	}
-	binPath := ResolveBinaryPath(cfg.BinaryPath)
+	binPath := cfg.CLIPath()
 	cmd := exec.Command(binPath, append(acpArgs(cfg), "--include-default-customizations=false")...)
 	native := cfg.ACPToolTransport == "mcp" && len(relayBinary) > 0
 	guardDir, err := guardedWorkdir(native)
@@ -179,6 +179,7 @@ func Drain(limit time.Duration) {
 	acpQuiesceState.Lock()
 	acpQuiesceState.draining = true
 	acpQuiesceState.Unlock()
+	runtimeOps.stop()
 
 	safeGo("drainACP", func() {
 		deadline := time.Now().Add(limit)

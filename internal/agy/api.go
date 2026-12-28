@@ -74,6 +74,7 @@ type StreamOutput struct {
 
 // Shutdown releases processes on the native ABI shutdown callback.
 func Shutdown() {
+	runtimeOps.stop()
 	invalidateLimits()
 	process.Children.KillAll()
 	closeAllACP()
@@ -81,6 +82,7 @@ func Shutdown() {
 
 // Retire prevents new ACP work and stops running and starting ACP residents during hot reload.
 func Retire() {
+	runtimeOps.stop()
 	invalidateLimits()
 	process.Children.KillAll()
 	retireAllACP()

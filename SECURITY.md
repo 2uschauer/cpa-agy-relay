@@ -12,6 +12,14 @@
 - **Zero Token Extraction**: The plugin strictly avoids reading, persisting, exporting, or managing Antigravity OAuth tokens, refresh tokens, or session credentials.
 - **Official Client Isolation**: Authentication, session state, access tokens, and API protocol handshakes remain contained entirely inside the official `agy` binary and Google's designated user cache.
 
+### Managed CLI installations
+
+Treat the entire runtime volume as executable, private state. Anyone who can replace its CLI or change account homes can affect requests running with CPA’s privileges. Keep the volume outside `auth-dir` and web roots, restrict access to the CPA user and trusted administrators, and protect backups. Use a separate writable volume per CPA instance. Preserve hard links when backing up the managed binaries. Keep both the account homes and the corresponding CPA registration files.
+
+The authenticated runtime endpoint accepts only predefined actions. It does not accept a URL, command or path from the browser. The installer uses Google’s HTTPS CLI manifest and release bucket, rejects redirects, verifies SHA-512, bounds download and decompression sizes and checks the version in a temporary HOME. The checksum verifies integrity relative to the manifest. There is no independent release signature check. Local rollback rechecks the stored binary hash. Protect the local metadata as well as the executable.
+
+When CPA proxy routing is enabled, version checks and downloads use that explicit proxy. A missing or failed proxy stops the operation. Grant access to `antigravity-cli-auto-updater-974169037036.us-central1.run.app` and `storage.googleapis.com` for installation. The plugin does not run a remote installation script or access the Docker socket.
+
 ### Outbound proxy
 
 When `use_cpa_proxy` is on, the plugin passes CPA's proxy URL to its `agy` children in upper- and lower-case proxy environment variables. Only loopback hosts are on the bypass list. Processes allowed to inspect those environments may see credentials embedded in the URL. Restrict access to CPA's configuration and account user. The accounts page shows only the protocol and endpoint. Use a trusted proxy since it sees destinations and can inspect traffic if its interception certificate is trusted on the host.

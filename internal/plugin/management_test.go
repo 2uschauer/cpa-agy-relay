@@ -143,3 +143,44 @@ func TestQuotaFetchDoesNotReportCachedSuccessOnFailure(t *testing.T) {
 		t.Fatalf("manual retry did not bypass the failure cache: %s", raw)
 	}
 }
+
+func TestRuntimeManagementRoutes(t *testing.T) {
+	setupUsage(t)
+	cfg := agy.DefaultConfig()
+	cfg.DataDir = t.TempDir()
+	cfg.UseCPAProxy = true
+	agy.SetConfig(cfg)
+	method := "management.register"
+	b, ok := Dispatch(&method, nil, nil)
+	for _, verb := range []string{"GET", "POST"} {
+		if !ok || !strings.Contains(string(b), `"Method":"`+verb+`","Path":"/agy-relay/runtime"`) {
+			t.Fatalf("missing route for %s", verb)
+		}
+	}
+	request := func(method, path, body string) managementResponse {
+		return handleManagement(managementRequest{Method: method, Path: path, Body: []byte(body)})
+	}
+	const path = "/v0/management/agy-relay/runtime"
+	resp := request("GET", path, "")
+	var st agy.RuntimeStatus
+	if resp.StatusCode != 200 || resp.Headers.Get("Cache-Control") != "no-store" || json.Unmarshal(resp.Body, &st) != nil || st.DataDir != cfg.DataDir || !st.Installed || st.Source != "system" || st.Version != "1.5.23" || st.Running {
+		t.Fatalf("%+v: %s", st, resp.Body)
+	}
+	for _, body := range []string{"", `{}`, `null`, `{"action":"delete"}`, `{"action":"install","url":"http://example.invalid"}`, `{"action":"install","action":"update"}`, `{"action":"check"}{}`, `{"action":5}`, strings.Repeat(" ", 1024) + `{"action":"install"}`} {
+		if got := request("POST", path, body); got.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s returned %d", body, got.StatusCode)
+		}
+	}
+	if got := request("POST", path, `{"action":"check"}`); got.StatusCode != http.StatusConflict || !strings.Contains(string(got.Body), `"proxy"`) {
+		t.Fatalf("missing proxy handled as %d %s", got.StatusCode, got.Body)
+	}
+	if got := request("POST", path, `{"action":"install"}`); got.StatusCode != http.StatusConflict {
+		t.Fatalf("manual override %d", got.StatusCode)
+	}
+	if got := request("DELETE", path, ""); got.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatal(got.StatusCode)
+	}
+	if got := request("POST", "/v0/resource/plugins/cpa-agy-relay/agy-relay/runtime", `{"action":"check"}`); got.StatusCode != http.StatusNotFound {
+		t.Fatal(got.StatusCode)
+	}
+}

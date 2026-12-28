@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,6 +16,9 @@ import (
 
 type Config struct {
 	BinaryPath                 string
+	UseCPAProxy                bool
+	proxy                      cpaProxy
+	route                      context.Context
 	Workdir                    string
 	RequestTimeout             string
 	DangerouslySkipPermissions bool
@@ -85,26 +89,48 @@ func acpSettingsChanged(a, b Config) bool {
 
 var configState = struct {
 	sync.RWMutex
-	value Config
+	value       Config
+	cancelRoute context.CancelFunc
 }{value: DefaultConfig()}
 
 func SetConfig(cfg Config) {
 	configState.Lock()
+	// CPA sends plugin YAML before its host summary. Pause new outbound
+	// work until it arrives, retaining the old endpoint only for comparison
+	// so an unrelated reload does not tear down live sessions.
+	if !cfg.UseCPAProxy {
+		cfg.proxy = cpaProxy{}
+	} else if cfg.proxy.state == "" {
+		cfg.proxy.endpoint = configState.value.proxy.endpoint
+	}
+	installConfigLocked(cfg)
+}
+
+// installConfigLocked takes ownership of the configState lock.
+func installConfigLocked(cfg Config) {
 	old := configState.value
+	routeChanged := old.UseCPAProxy != cfg.UseCPAProxy || !old.proxy.sameEndpoint(cfg.proxy)
+	cfg.route = old.route
+	if routeChanged || cfg.route == nil {
+		if configState.cancelRoute != nil {
+			configState.cancelRoute()
+		}
+		cfg.route, configState.cancelRoute = context.WithCancel(context.Background())
+	}
 	configState.value = cfg
 	var detached []*acpClient
-	if acpSettingsChanged(old, cfg) {
+	if routeChanged || acpSettingsChanged(old, cfg) {
 		detached = detachACPGeneration()
 	}
 	if old.ACPIdleTimeout != cfg.ACPIdleTimeout || old.ACPMaxProcesses != cfg.ACPMaxProcesses || old.ACPRecycleAfterSessions != cfg.ACPRecycleAfterSessions {
 		detached = append(detached, resizeACP(cfg)...)
 	}
+	invalidateModels()
+	invalidateLimits()
 	configState.Unlock()
 	if len(detached) > 0 {
 		closeDetachedACP(detached)
 	}
-	invalidateModels()
-	invalidateLimits()
 }
 
 func CurrentConfig() Config {
@@ -131,19 +157,27 @@ func WithAccount(cfg Config, authMetadata map[string]any) (Config, error) {
 	return cfg, nil
 }
 
-// applyAccountEnv points agy at the account's home, where it keeps its login and sessions.
-func applyAccountEnv(cmd *exec.Cmd, cfg Config) {
+// ApplyCommandEnv configures every agy child, including the default account
+// and the interactive login process. Never change CPA's own environment.
+func (cfg Config) ApplyCommandEnv(cmd *exec.Cmd) error {
+	if err := cfg.ValidateProxy(); err != nil {
+		return err
+	}
+	if cfg.UseCPAProxy {
+		cmd.Env = cfg.proxy.environment(cmd.Environ())
+	}
 	if cfg.AccountHome == "" {
-		return
+		return nil
 	}
 	// Later duplicates win, so these override the inherited values.
-	env := append(os.Environ(), "HOME="+cfg.AccountHome, "USERPROFILE="+cfg.AccountHome)
+	env := append(cmd.Environ(), "HOME="+cfg.AccountHome, "USERPROFILE="+cfg.AccountHome)
 	if runtime.GOOS == "linux" {
 		// Isolate per-account homes from the user's shared D-Bus/Secret Service keyring
 		// so agy stores and reads tokens from HOME/.gemini/antigravity-cli/.
 		env = append(env, "DBUS_SESSION_BUS_ADDRESS=/dev/null", "SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22")
 	}
 	cmd.Env = env
+	return nil
 }
 
 func isExecutableFile(path string) bool {
@@ -378,6 +412,12 @@ func ParseConfig(raw []byte) (Config, error) {
 			default:
 				cfg.RequestTimeout = value
 			}
+		case "use_cpa_proxy":
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("line %d: use_cpa_proxy must be true or false", lineNo+1)
+			}
+			cfg.UseCPAProxy = parsed
 		case "dangerously_skip_permissions":
 			parsed, err := strconv.ParseBool(value)
 			if err != nil {

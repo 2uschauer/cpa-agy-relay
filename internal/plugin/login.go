@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/hex"
@@ -14,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -49,7 +49,14 @@ type authData struct {
 }
 
 type hostConfigSummary struct {
-	AuthDir string
+	AuthDir  string
+	ProxyURL *string
+}
+
+func (host hostConfigSummary) syncProxy() {
+	if host.ProxyURL != nil {
+		agy.RememberCPAProxy(*host.ProxyURL)
+	}
 }
 
 type authParseRequest struct {
@@ -150,6 +157,8 @@ func refreshAgyAuth(req authRefreshRequest) authRefreshResponse {
 }
 
 type loginSession struct {
+	route     context.Context
+	expiry    *time.Timer
 	mu        sync.Mutex
 	state     string
 	home      string
@@ -187,6 +196,7 @@ func (s *loginSession) screenTail() string {
 	s.mu.Lock()
 	text := screenText(s.output)
 	s.mu.Unlock()
+	text = agy.RedactProxyCredentials(text)
 	var lines []string
 	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
 		if line = strings.TrimSpace(line); line != "" && !strings.ContainsAny(line, "▀▄") {
@@ -211,6 +221,9 @@ func accountsDirFor(cfg agy.Config) (string, error) {
 }
 
 func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
+	if err := cfg.ValidateProxy(); err != nil {
+		return authLoginStartResponse{}, err
+	}
 	if err := agy.ValidateBinaryPath(cfg.BinaryPath); err != nil {
 		return authLoginStartResponse{}, err
 	}
@@ -233,7 +246,8 @@ func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
 		os.RemoveAll(home)
 		return authLoginStartResponse{}, err
 	}
-	s := &loginSession{home: home, name: name, helperDir: helperDir, exited: make(chan struct{})}
+	cfg.AccountHome = home
+	s := &loginSession{route: cfg.RouteContext(), home: home, name: name, helperDir: helperDir, exited: make(chan struct{})}
 
 	// agy opens the sign-in URL with $BROWSER; capture it instead of opening a browser on the server.
 	urlFile := filepath.Join(helperDir, "url")
@@ -244,17 +258,17 @@ func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
 		return authLoginStartResponse{}, err
 	}
 
-	cmd := exec.Command(agy.ResolveBinaryPath(cfg.BinaryPath))
-	cmd.Dir = home
-	env := append(os.Environ(),
-		"HOME="+home, "USERPROFILE="+home, "BROWSER="+browser,
-		"DISPLAY=", "WAYLAND_DISPLAY=", "TERM=xterm-256color")
-	if runtime.GOOS == "linux" {
-		// Isolate the fresh account home from the user's shared D-Bus/Secret Service keyring
-		// so agy does not reuse an existing keyring token and stores the new token under HOME.
-		env = append(env, "DBUS_SESSION_BUS_ADDRESS=/dev/null", "SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22")
+	cmd := exec.CommandContext(s.route, agy.ResolveBinaryPath(cfg.BinaryPath))
+	cmd.Cancel = func() error {
+		process.KillTree(cmd)
+		return nil
 	}
-	cmd.Env = env
+	cmd.Dir = home
+	if err := cfg.ApplyCommandEnv(cmd); err != nil {
+		s.cleanup(true)
+		return authLoginStartResponse{}, err
+	}
+	cmd.Env = append(cmd.Environ(), "BROWSER="+browser, "DISPLAY=", "WAYLAND_DISPLAY=", "TERM=xterm-256color")
 	pty, err := process.StartInPTY(cmd)
 	if err != nil {
 		s.cleanup(true)
@@ -288,8 +302,8 @@ func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
 
 	loginSessions.Lock()
 	loginSessions.byState[state] = s
+	s.expiry = time.AfterFunc(loginTTL, func() { s.finish(false) })
 	loginSessions.Unlock()
-	time.AfterFunc(loginTTL, func() { s.finish(false) })
 
 	return authLoginStartResponse{Provider: agy.ProviderID, URL: loginURL, State: state, ExpiresAt: s.expiresAt.UTC()}, nil
 }
@@ -356,9 +370,15 @@ func findLoginURL(raw []byte) string {
 // finish stops agy and forgets the session. Unless the account signed in, its home is removed.
 func (s *loginSession) finish(keepHome bool) {
 	loginSessions.Lock()
+	if s.expiry == nil {
+		loginSessions.Unlock()
+		return
+	}
 	if loginSessions.byState[s.state] == s {
 		delete(loginSessions.byState, s.state)
 	}
+	s.expiry.Stop()
+	s.expiry = nil
 	loginSessions.Unlock()
 	s.cleanup(!keepHome)
 }
@@ -386,6 +406,11 @@ func pollAgyLogin(state, authDir string) authLoginPollResponse {
 	loginSessions.Unlock()
 	if s == nil {
 		return authLoginPollResponse{Status: "error", Message: "this Antigravity sign-in expired or was already used; start again"}
+	}
+	if s.route.Err() != nil {
+		readOAuthCallback(authDir, state)
+		s.finish(false)
+		return authLoginPollResponse{Status: "error", Message: "CPA proxy settings changed. Start a new sign-in."}
 	}
 
 	if agy.SignedIn(s.home) {
@@ -495,13 +520,14 @@ type accountReport struct {
 }
 
 type accountsReport struct {
+	Proxy       agy.ProxyStatus `json:"proxy"`
 	AccountsDir string          `json:"accounts_dir"`
 	Tracking    bool            `json:"tracking"`
 	Accounts    []accountReport `json:"accounts"`
 }
 
 func listAccounts(cfg agy.Config, authDir string, refresh bool) accountsReport {
-	report := accountsReport{Tracking: cfg.LimitsTracking, Accounts: []accountReport{}}
+	report := accountsReport{Proxy: cfg.ProxyStatus(), Tracking: cfg.LimitsTracking, Accounts: []accountReport{}}
 	report.AccountsDir, _ = accountsDirFor(cfg)
 	entries, _ := os.ReadDir(authDir)
 	for _, entry := range entries {
@@ -538,7 +564,8 @@ func listAccounts(cfg agy.Config, authDir string, refresh bool) accountsReport {
 		report.Accounts = append(report.Accounts, acc)
 	}
 
-	if !cfg.LimitsTracking {
+	// A shared configuration issue is shown once above the account list.
+	if !cfg.LimitsTracking || cfg.ValidateProxy() != nil {
 		return report
 	}
 	var wg sync.WaitGroup
@@ -569,12 +596,14 @@ func listAccounts(cfg agy.Config, authDir string, refresh bool) accountsReport {
 
 func accountsPageResponse() managementResponse {
 	provider, _ := json.Marshal(agy.ProviderID)
+	pluginID, _ := json.Marshal(agy.PluginID)
+	page := bytes.ReplaceAll(accountsPageHTML, []byte("__PROVIDER_JSON__"), provider)
 	return managementResponse{
 		StatusCode: http.StatusOK,
 		Headers: http.Header{
 			"Content-Type":  []string{"text/html; charset=utf-8"},
 			"Cache-Control": []string{"no-store"},
 		},
-		Body: bytes.ReplaceAll(accountsPageHTML, []byte("__PROVIDER_JSON__"), provider),
+		Body: bytes.ReplaceAll(page, []byte("__PLUGIN_ID_JSON__"), pluginID),
 	}
 }

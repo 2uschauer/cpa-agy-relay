@@ -121,7 +121,7 @@ func parseAgyUsageOutput(raw []byte) (Limits, error) {
 		}
 	}
 	if !strings.EqualFold(out.Status, "SUCCESS") {
-		return Limits{}, fmt.Errorf("usage command ended with status %q: %s", out.Status, out.Error)
+		return Limits{}, fmt.Errorf("usage command ended with status %q: %s", RedactProxyCredentials(out.Status), RedactProxyCredentials(out.Error))
 	}
 	if out.Command == nil || out.Command.Name != "usage" {
 		return Limits{}, fmt.Errorf("agy returned a response without a usage command report")
@@ -141,7 +141,7 @@ func fetchAgyLimits(ctx context.Context, cfg Config) (Limits, error) {
 	if err != nil {
 		return Limits{}, err
 	}
-	args, err := quotaCommandArgs(string(version))
+	args, err := quotaCommandArgs(RedactProxyCredentials(string(version)))
 	if err != nil {
 		return Limits{}, err
 	}
@@ -183,7 +183,9 @@ func runQuotaCommand(ctx context.Context, cfg Config, args ...string) ([]byte, e
 	if cfg.Workdir != "" {
 		cmd.Dir = cfg.Workdir
 	}
-	applyAccountEnv(cmd, cfg)
+	if err := cfg.ApplyCommandEnv(cmd); err != nil {
+		return nil, err
+	}
 	process.ConfigureGroup(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -245,12 +247,17 @@ func limitsRefreshInterval(cfg Config) time.Duration {
 func limitsCacheFor(cfg Config) *limitsCache {
 	limitsState.Lock()
 	defer limitsState.Unlock()
+	// A late read from a retired process must not replace or refresh the
+	// cache for the new route. Test under the same lock as invalidation.
+	if route := cfg.RouteContext(); route.Err() != nil {
+		return &limitsCache{lifetime: route}
+	}
 	c := limitsState.byHome[cfg.AccountHome]
 	if c == nil || c.binaryPath != cfg.BinaryPath {
 		if c != nil {
 			c.cancel()
 		}
-		lifetime, cancel := context.WithCancel(context.Background())
+		lifetime, cancel := context.WithCancel(cfg.RouteContext())
 		c = &limitsCache{binaryPath: cfg.BinaryPath, lifetime: lifetime, cancel: cancel}
 		limitsState.byHome[cfg.AccountHome] = c
 	}
@@ -391,6 +398,9 @@ func (c *limitsCache) lookup(cfg Config, force bool) (limitsSnapshot, *limitsRef
 // CurrentLimits reports the last successful observation and the latest error.
 // When a refresh fails, historical values are only suitable for a labelled display.
 func CurrentLimits(cfg Config, refresh bool) (*Limits, time.Time, error) {
+	if err := cfg.ValidateProxy(); err != nil {
+		return nil, time.Time{}, err
+	}
 	snapshot, pending := limitsCacheFor(cfg).lookup(cfg, refresh)
 	if pending != nil {
 		<-pending.done
@@ -403,6 +413,9 @@ func CurrentLimits(cfg Config, refresh bool) (*Limits, time.Time, error) {
 }
 
 func cachedLimits(cfg Config) limitsSnapshot {
+	if err := cfg.ValidateProxy(); err != nil {
+		return limitsSnapshot{err: err}
+	}
 	cache := limitsCacheFor(cfg)
 	if cfg.LimitsManagementOnly {
 		cache.Lock()

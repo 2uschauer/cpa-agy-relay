@@ -55,6 +55,37 @@ func TestHandleManagementLimitsFetchError(t *testing.T) {
 	}
 }
 
+func TestQuotaRequiresCPAProxyAndRefreshesChildEnvironment(t *testing.T) {
+	setupUsage(t)
+	cfg := agy.DefaultConfig()
+	cfg.UseCPAProxy = true
+	agy.SetConfig(cfg)
+	t.Setenv("HTTPS_PROXY", "http://ambient:3128")
+	t.Setenv("http_proxy", "http://ambient:3128")
+	t.Setenv("NO_PROXY", "*")
+	t.Setenv("no_proxy", ".googleapis.com")
+	fetch := func(request string, wantSuccess bool) {
+		t.Helper()
+		method := "quota.fetch"
+		raw, ok := Dispatch(&method, []byte(request), nil)
+		if ok != wantSuccess || (!ok && !strings.Contains(string(raw), "CPA proxy")) {
+			t.Fatalf("expected quota success %t, got %s", wantSuccess, raw)
+		}
+	}
+	fetch(`{}`, false)
+	fetch(`{"host":{"ProxyURL":""}}`, false)
+	fetch(`{"host":{"ProxyURL":"direct"}}`, false)
+	t.Setenv("CPA_TEST_PROXY", "socks5://host.docker.internal:7890")
+	fetch(`{"host":{"ProxyURL":"socks5://host.docker.internal:7890"}}`, true)
+	fetch(`{}`, true)
+	t.Setenv("CPA_TEST_PROXY", "https://proxy.example:4443")
+	fetch(`{"host":{"ProxyURL":"https://proxy.example:4443"}}`, true)
+	if os.Getenv("HTTPS_PROXY") != "http://ambient:3128" || os.Getenv("NO_PROXY") != "*" {
+		t.Fatal("child environment leaked into the CPA process")
+	}
+	fetch(`{"host":{"ProxyURL":""}}`, false)
+}
+
 func TestQuotaFetchFromLimits(t *testing.T) {
 	limits := fixtureLimits(t)
 	out := quotaFetchFromLimits(&limits)

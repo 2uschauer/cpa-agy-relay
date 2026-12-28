@@ -113,6 +113,66 @@ func TestErrorEnvelopeCarriesRetryAfter(t *testing.T) {
 	}
 }
 
+func TestRegistrationOffersCPAProxySwitch(t *testing.T) {
+	for _, field := range pluginRegistration().Metadata.ConfigFields {
+		if field.Name == "use_cpa_proxy" && field.Type == "boolean" && field.Default == false {
+			return
+		}
+	}
+	t.Fatal("missing opt-in CPA proxy switch")
+}
+
+func TestCPAProxyStatusFollowsHost(t *testing.T) {
+	setupUsage(t)
+	t.Setenv("HOME", t.TempDir())
+	send := func(method string, request any) {
+		t.Helper()
+		b, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply, ok := Dispatch(&method, b, nil); !ok {
+			t.Fatalf("%s: %s", method, reply)
+		}
+	}
+	configuration := lifecycleRequest{ConfigYAML: []byte("use_cpa_proxy: true\n")}
+	send("plugin.register", configuration)
+	check := func(want string) {
+		t.Helper()
+		resp := handleManagement(managementRequest{Path: "/v0/management/agy-relay/proxy"})
+		if resp.StatusCode != 200 || resp.Headers.Get("Cache-Control") != "no-store" || string(resp.Body) != want {
+			t.Fatalf("runtime proxy status = %s, want %s", resp.Body, want)
+		}
+	}
+	check(`{"enabled":true,"state":"pending"}`)
+	host := func(endpoint string) map[string]any {
+		return map[string]any{"Host": map[string]string{"ProxyURL": endpoint}}
+	}
+	send("model.static", host("socks5://username:secret@host.docker.internal:7890"))
+	const configured = `{"enabled":true,"state":"configured","protocol":"socks5","address":"host.docker.internal:7890"}`
+	check(configured)
+	resp := handleManagement(managementRequest{Path: "/v0/management/agy-relay/accounts"})
+	if !bytes.Contains(resp.Body, []byte(configured)) || bytes.Contains(resp.Body, []byte("secret")) {
+		t.Fatalf("account report does not carry safe proxy status: %s", resp.Body)
+	}
+	if resp := handleManagement(managementRequest{Path: "/v0/resource/plugins/cpa-agy-relay/agy-relay/proxy"}); resp.StatusCode != 404 {
+		t.Fatal("unauthenticated proxy status")
+	}
+	send("model.static", map[string]any{})
+	check(configured)
+	send("plugin.reconfigure", configuration)
+	check(`{"enabled":true,"state":"pending"}`)
+	send("model.static", host(""))
+	check(`{"enabled":true,"state":"missing"}`)
+	for _, raw := range []string{"direct", "none", "ftp://secret@bad", "http://:1", "https://a:0", "http://a:66000", "https://x/path?password=secret", "socks5://user:%zz@a"} {
+		send("model.static", host(raw))
+		check(`{"enabled":true,"state":"invalid"}`)
+	}
+	send("plugin.reconfigure", lifecycleRequest{})
+	send("model.static", host("http://server:8090"))
+	check(`{"enabled":false,"state":"disabled"}`)
+}
+
 func TestRegistrationUsesPerAuthModels(t *testing.T) {
 	caps := pluginRegistration().Capabilities
 	if caps.ExecutorModelScope != "oauth" {

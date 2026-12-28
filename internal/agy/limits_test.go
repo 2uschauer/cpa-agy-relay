@@ -25,6 +25,24 @@ func fixtureLimits(t *testing.T) Limits {
 	return limits
 }
 
+func TestStaleQuotaReadCannotPoisonNewProxyRoute(t *testing.T) {
+	prev := CurrentConfig()
+	t.Cleanup(func() { SetConfig(prev) })
+	cfg := DefaultConfig()
+	cfg.UseCPAProxy = true
+	SetConfig(cfg)
+	RememberCPAProxy("http://proxy.example:3128")
+	stale := CurrentConfig()
+	RememberCPAProxy("socks5://proxy.example:7890")
+	calls := stubLimits(t, fixtureLimits(t), nil)
+	// An old stream can still request quota headers after it was cancelled.
+	_ = cachedLimits(stale)
+	limits, _, err := CurrentLimits(CurrentConfig(), false)
+	if err != nil || limits == nil || *calls != 1 {
+		t.Fatalf("new proxy route quota: %d calls, err=%v", *calls, err)
+	}
+}
+
 func stubLimits(t *testing.T, limits Limits, err error) *int {
 	t.Helper()
 	calls := 0

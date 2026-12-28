@@ -136,6 +136,55 @@ func TestACPProcessSettings(t *testing.T) {
 	}
 }
 
+func TestProxySwitchReplacesResidentOnlyWhenRouteChanges(t *testing.T) {
+	cfg, pids, _, _ := setupFakeACP(t)
+	cfg.LimitsTracking = false
+	cfg.ACPToolTransport = "prompt"
+	t.Setenv("HTTPS_PROXY", "http://ambient:8888")
+	script := strings.Replace(fakeACPAgy, `echo "$$"`, `echo "$HTTPS_PROXY"`, 1)
+	if err := os.WriteFile(cfg.BinaryPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Model: ProviderID + "/default", Payload: []byte(`{"input":"hello"}`)}
+	execute := func(wantBlocked bool) {
+		t.Helper()
+		_, err := Execute(req)
+		if wantBlocked {
+			if err == nil || AsError(err).Code != CodeRequestScoped || AsError(err).HTTPStatus != 503 {
+				t.Fatalf("expected a request-scoped proxy error, got %v", err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	SetConfig(cfg)
+	execute(false)
+	stale := CurrentConfig()
+	cfg.UseCPAProxy = true
+	SetConfig(cfg)
+	execute(true)
+	RememberCPAProxy("socks5://a.example:7890")
+	execute(false)
+	if c, err := acquireACP(context.Background(), stale); err == nil {
+		releaseACP(c)
+		t.Fatal("request prepared before switching reused a different route")
+	}
+	SetConfig(cfg)
+	RememberCPAProxy("socks5://a.example:7890")
+	execute(false)
+	RememberCPAProxy("http://b.example:3128")
+	execute(false)
+	RememberCPAProxy("")
+	execute(true)
+	cfg.UseCPAProxy = false
+	SetConfig(cfg)
+	execute(false)
+	log, err := os.ReadFile(pids)
+	if err != nil || string(log) != "http://ambient:8888\nsocks5://a.example:7890\nhttp://b.example:3128\nhttp://ambient:8888\n" {
+		t.Fatalf("unexpected agy starts: %q, %v", log, err)
+	}
+}
+
 func TestACPAccountSwitchAndIdleExpiry(t *testing.T) {
 	a, pids, _, _ := setupFakeACP(t)
 	a.AccountHome = t.TempDir()

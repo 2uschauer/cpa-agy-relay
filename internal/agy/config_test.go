@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -43,6 +44,53 @@ store:
 	}
 	if cfg.DefaultReasoningEffort != "high" {
 		t.Fatalf("expected DefaultReasoningEffort 'high', got %q", cfg.DefaultReasoningEffort)
+	}
+}
+
+func TestParseConfigCPAProxy(t *testing.T) {
+	for _, tt := range []struct {
+		name, yaml    string
+		want, wantErr bool
+	}{
+		{"off by default", "", false, false},
+		{"enabled", "use_cpa_proxy: true", true, false},
+		{"disabled", "use-cpa-proxy: false", false, false},
+		{"invalid", "use_cpa_proxy: sometimes", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := ParseConfig([]byte(tt.yaml))
+			if (err != nil) != tt.wantErr || cfg.UseCPAProxy != tt.want {
+				t.Fatalf("use_cpa_proxy = %v, err = %v", cfg.UseCPAProxy, err)
+			}
+		})
+	}
+}
+
+func TestDisablingCPAProxyDropsPreviousEndpoint(t *testing.T) {
+	previous := CurrentConfig()
+	t.Cleanup(func() { SetConfig(previous) })
+	cfg := DefaultConfig()
+	cfg.UseCPAProxy = true
+	SetConfig(cfg)
+	RememberCPAProxy("socks5://proxy.example:1080")
+	active := CurrentConfig()
+	active.UseCPAProxy = false
+	SetConfig(active)
+	if CurrentConfig().proxy.endpoint != nil {
+		t.Fatal("disabled proxy retained the old endpoint for attachment downloads")
+	}
+	if active.RouteContext().Err() == nil {
+		t.Fatal("old route is still valid")
+	}
+}
+
+func TestProxyCredentialsInCLIErrorsAreRedacted(t *testing.T) {
+	const endpoint = "socks5h://test-user:pr%40vate@proxy.example:1080"
+	_, usageErr := parseAgyUsageOutput([]byte(`{"status":"ERROR","error":"connect ` + endpoint + `"}`))
+	for _, err := range []error{usageErr, classifyAgyError(nil, "proxy failure "+endpoint)} {
+		if err == nil || strings.Contains(err.Error(), "test-user") || strings.Contains(err.Error(), "pr%40vate") || !strings.Contains(err.Error(), "proxy.example:1080") {
+			t.Fatalf("expected a redacted proxy error, got %v", err)
+		}
 	}
 }
 

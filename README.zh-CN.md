@@ -16,6 +16,8 @@
 
 面板添加账号支持 Linux 和 macOS。[Windows 手动登录](docs/setup.zh-CN.md#windows) · [Docker 路径和存储](docs/setup.zh-CN.md#docker)
 
+如需通过 CPA 的代理访问 Google，请先设置 CPA 的代理 URL，再到 **AgyRelay accounts** 打开 **使用 CPA 代理**，然后添加账号。该开关默认关闭，作用于所有账号的服务端请求。Google 登录网页仍使用浏览器的网络。[代理设置和适用范围](docs/reference.zh-CN.md#使用-cpa-代理)
+
 ## 发出第一条请求
 
 账号启用后，新建对话并选择 `agy-relay/default`。也可以把密钥存入环境变量 `CPA_API_KEY`，在本机验证。

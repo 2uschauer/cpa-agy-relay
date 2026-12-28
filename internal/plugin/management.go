@@ -10,6 +10,7 @@ import (
 )
 
 var limitsManagementPath = "/" + agy.ProviderID + "/limits"
+var proxyManagementPath = "/" + agy.ProviderID + "/proxy"
 
 // Management API wire types. The host's structs carry no json tags, so Go field names are the keys.
 type managementRegistrationResponse struct {
@@ -71,6 +72,8 @@ func handleManagement(req managementRequest) managementResponse {
 	}
 
 	switch path {
+	case proxyManagementPath:
+		return jsonManagementResponse(http.StatusOK, agy.CurrentConfig().ProxyStatus())
 	case limitsManagementPath:
 	case accountsManagementPath:
 		return jsonManagementResponse(http.StatusOK, listAccounts(agy.CurrentConfig(), agy.AuthDir(), refresh))
@@ -126,7 +129,8 @@ type quotaDescribeResponse struct {
 
 // quotaFetchRequest is the subset of pluginapi.QuotaFetchRequest needed to pick the account.
 type quotaFetchRequest struct {
-	Metadata map[string]any `json:"metadata,omitempty"`
+	Host     hostConfigSummary `json:"host"`
+	Metadata map[string]any    `json:"metadata,omitempty"`
 }
 
 type quotaFetchResponse struct {

@@ -4,6 +4,7 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Add an opt-in `use_cpa_proxy` switch to plugin settings and the accounts page for server-side sign-in, model discovery, inference, quota checks and remote attachments. Changing the route retires active CLI processes.
 - Send streaming ACP and MCP measurements with the terminal event so CPA retains them even when it finishes the request before the stream closes.
 - Share an ACP resident across text, model discovery and native tool sessions for one account home. Set `acp_max_processes` (default `1`), `acp_idle_timeout` (`5m`) and `acp_process_wait_timeout` (`5s`) independently of MCP concurrency.
 - Retire a resident after 64 successful session opens or restores by default to release retained CLI resources. Pending calls finish first. Set `acp_recycle_after_sessions` to `0` to disable this threshold.

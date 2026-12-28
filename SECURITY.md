@@ -11,7 +11,12 @@
 **Why this architecture is chosen:**
 - **Zero Token Extraction**: The plugin strictly avoids reading, persisting, exporting, or managing Antigravity OAuth tokens, refresh tokens, or session credentials.
 - **Official Client Isolation**: Authentication, session state, access tokens, and API protocol handshakes remain contained entirely inside the official `agy` binary and Google's designated user cache.
-- **Full Parity**: Ensures users get identical model behavior, session management, and official account handling without exposing credentials to third-party proxies.
+
+### Outbound proxy
+
+When `use_cpa_proxy` is on, the plugin passes CPA's proxy URL to its `agy` children in upper- and lower-case proxy environment variables. Only loopback hosts are on the bypass list. Processes allowed to inspect those environments may see credentials embedded in the URL. Restrict access to CPA's configuration and account user. The accounts page shows only the protocol and endpoint. Use a trusted proxy since it sees destinations and can inspect traffic if its interception certificate is trusted on the host.
+
+Proxy environment variables depend on the CLI honoring them. Use a container or host egress policy if you require network-level enforcement. Attachment requests use an explicit proxy transport. The server resolves the target locally, rejects non-public addresses and sends a checked IP to the proxy while retaining the original host for TLS verification. Browser authorization and client tools use their own network settings.
 
 ---
 

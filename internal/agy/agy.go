@@ -382,6 +382,7 @@ func classifyAgyError(err error, stderr string) error {
 	if msg == "" && hasStructured {
 		msg = structured.ShortError
 	}
+	msg = RedactProxyCredentials(msg)
 	lower := strings.ToLower(msg)
 
 	if errors.Is(err, exec.ErrNotFound) || strings.Contains(lower, "executable file not found") || strings.Contains(lower, "no such file or directory") && strings.Contains(lower, "agy") {

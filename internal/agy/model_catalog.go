@@ -289,6 +289,10 @@ func loadCatalog(cfg Config, admission acpAdmission) (models []Model, nativeByID
 	key := catalogKey(cfg)
 	for {
 		modelCatalog.Lock()
+		if err := cfg.ValidateProxy(); err != nil {
+			modelCatalog.Unlock()
+			return nil, nil, err
+		}
 		entry := modelCatalog.entries[key]
 		if entry == nil {
 			entry = &catalogEntry{home: cfg.AccountHome}
@@ -385,12 +389,14 @@ func discoverCatalog(cfg Config, admission acpAdmission) ([]Model, map[string]st
 	}
 
 	if err := ValidateBinaryPath(cfg.BinaryPath); err == nil && !discoveryComplete {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(cfg.RouteContext(), 15*time.Second)
 		defer cancel()
 		binPath := ResolveBinaryPath(cfg.BinaryPath)
 		cmd := exec.CommandContext(ctx, binPath, "models")
 		process.ConfigureGroup(cmd)
-		applyAccountEnv(cmd, cfg)
+		if err := cfg.ApplyCommandEnv(cmd); err != nil {
+			return models, nativeByID, err
+		}
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr

@@ -50,14 +50,18 @@ func TestWithAccount(t *testing.T) {
 
 func TestApplyAccountEnv(t *testing.T) {
 	cmd := exec.Command("agy")
-	applyAccountEnv(cmd, DefaultConfig())
+	if err := DefaultConfig().ApplyCommandEnv(cmd); err != nil {
+		t.Fatal(err)
+	}
 	if cmd.Env != nil {
 		t.Fatalf("default account should inherit the environment, got %v", cmd.Env)
 	}
 
 	cfg := DefaultConfig()
 	cfg.AccountHome = "/accounts/work"
-	applyAccountEnv(cmd, cfg)
+	if err := cfg.ApplyCommandEnv(cmd); err != nil {
+		t.Fatal(err)
+	}
 	var home, dbusAddr, sshConn string
 	for _, kv := range cmd.Env {
 		if v, ok := strings.CutPrefix(kv, "HOME="); ok {

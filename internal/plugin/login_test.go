@@ -128,6 +128,70 @@ func TestAgyLoginGoogleError(t *testing.T) {
 	}
 }
 
+func TestAgyLoginUsesOnlyItsSessionProxy(t *testing.T) {
+	setupUsage(t)
+	cfg, authDir := setupFakeLogin(t)
+	cfg.UseCPAProxy = true
+	agy.SetConfig(cfg)
+	agy.RememberCPAProxy("http://global.example:8080")
+	prev := agy.AuthDir()
+	t.Cleanup(func() { agy.SetAuthDir(prev) })
+	t.Setenv("no_proxy", "*")
+	t.Setenv("HTTPS_PROXY", "http://ambient:8080")
+	script := strings.Replace(fakeAgyLogin, "echo \"Welcome", `if [ "$HTTPS_PROXY" != "socks5://login.example:7890" ] || [ "$no_proxy" = "*" ]; then
+  echo "wrong login environment"
+  exit 1
+fi
+echo "Welcome`, 1)
+	if err := os.WriteFile(cfg.BinaryPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := json.Marshal(map[string]any{"Host": map[string]string{"ProxyURL": "socks5://login.example:7890", "AuthDir": authDir}})
+	method := "auth.login.start"
+	raw, ok := Dispatch(&method, request, nil)
+	if !ok {
+		t.Fatalf("start login: %s", raw)
+	}
+	writeCallback(t, authDir, "Abc123State", "good-code", "")
+	if resp := pollUntilDone(t, "Abc123State", authDir); resp.Status != "success" {
+		t.Fatalf("login: %s", resp.Message)
+	}
+	if status := agy.CurrentConfig().ProxyStatus(); status.Address != "global.example:8080" {
+		t.Fatalf("login changed global settings: %+v", status)
+	}
+}
+
+func TestAgyLoginRejectsMissingOrChangedProxy(t *testing.T) {
+	setupUsage(t)
+	cfg, authDir := setupFakeLogin(t)
+	cfg.UseCPAProxy = true
+	agy.SetConfig(cfg)
+	if _, err := startAgyLogin(agy.CurrentConfig()); err == nil || !strings.Contains(err.Error(), "CPA proxy") {
+		t.Fatalf("login started without a proxy: %v", err)
+	}
+	agy.RememberCPAProxy("http://a.example:8080")
+	start, err := startAgyLogin(agy.CurrentConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	agy.RememberCPAProxy("http://b.example:8080")
+	writeCallback(t, authDir, start.State, "good-code", "")
+	if resp := pollUntilDone(t, start.State, authDir); resp.Status != "error" || !strings.Contains(resp.Message, "proxy") {
+		t.Fatalf("unexpected login result after proxy change: %+v", resp)
+	}
+	if entries, err := os.ReadDir(cfg.AccountsDir); err != nil || len(entries) != 0 {
+		t.Fatal("unfinished login left an account home")
+	}
+}
+
+func TestLoginScreenHidesProxyCredentials(t *testing.T) {
+	s := loginSession{output: []byte("connect https://demo-user:p%40ss@proxy.example:3128 failed\r\n")}
+	tail := s.screenTail()
+	if strings.Contains(tail, "demo-user") || strings.Contains(tail, "p%40ss") || !strings.Contains(tail, "proxy.example:3128") {
+		t.Fatalf("unexpected login diagnostic %q", tail)
+	}
+}
+
 func TestParseAgyAuth(t *testing.T) {
 	resp := parseAgyAuth(authParseRequest{FileName: "agy-relay-a.json", RawJSON: []byte(`{"type":"agy-relay","email":"a@example.com","home":"/accounts/a","disabled":true}`)})
 	if !resp.Handled || resp.Auth.Label != "a@example.com" || !resp.Auth.Disabled || resp.Auth.Metadata["home"] != "/accounts/a" {

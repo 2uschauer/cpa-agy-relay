@@ -217,6 +217,13 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 		return okEnvelope(modelRegistrationResponse{Provider: agy.ProviderID, Models: agy.CachedModels(agy.CurrentConfig())})
 
 	case methodModelStatic:
+		var req struct{ Host hostConfigSummary }
+		if len(request) > 0 {
+			if err := json.Unmarshal(request, &req); err != nil {
+				return nil, agy.NewError("invalid_request", "could not decode static model request", 400)
+			}
+		}
+		req.Host.syncProxy()
 		return okEnvelope(modelResponse{Provider: agy.ProviderID, Models: agy.CachedModels(agy.CurrentConfig())})
 
 	case methodModelForAuth:
@@ -225,6 +232,7 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 			return nil, agy.NewError("invalid_request", "could not decode auth model request: "+err.Error(), 400)
 		}
 		agy.RememberAuthDir(req.Host.AuthDir)
+		req.Host.syncProxy()
 		models, err := agy.ModelsForAccount(req.Metadata)
 		if err != nil {
 			return nil, err
@@ -331,6 +339,10 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 				Method:      http.MethodGet,
 				Path:        accountsManagementPath,
 				Description: "Antigravity accounts with their usage limits. Add ?refresh=1 to bypass the limits cache.",
+			}, {
+				Method:      http.MethodGet,
+				Path:        proxyManagementPath,
+				Description: "Current AgyRelay proxy settings without credentials.",
 			}},
 			Resources: []resourceRoute{{
 				Path:        accountsResourcePath,
@@ -359,6 +371,7 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 				return nil, agy.NewError("invalid_request", "could not decode quota fetch request: "+err.Error(), 400)
 			}
 		}
+		req.Host.syncProxy()
 		cfg, err := agy.WithAccount(agy.CurrentConfig(), req.Metadata)
 		if err != nil {
 			return nil, err
@@ -398,8 +411,15 @@ func handleMethod(method string, request []byte, host HostCall) ([]byte, error) 
 			}
 		}
 		agy.RememberAuthDir(req.Host.AuthDir)
-		resp, err := startAgyLogin(agy.CurrentConfig())
+		cfg := agy.CurrentConfig()
+		if req.Host.ProxyURL != nil {
+			cfg = cfg.WithLoginProxy(*req.Host.ProxyURL)
+		}
+		resp, err := startAgyLogin(cfg)
 		if err != nil {
+			if agy.AsError(err).Code == agy.CodeRequestScoped {
+				return nil, err
+			}
 			return nil, agy.NewError("agy_login_failed", err.Error(), http.StatusBadGateway)
 		}
 		return okEnvelope(resp)
@@ -445,6 +465,11 @@ func pluginConfigFields() []configField {
 		{
 			Name: "binary_path", Type: "string", Default: defaults.BinaryPath,
 			Description: "Path or command name for the official Antigravity CLI.",
+		},
+		{
+			Name: "use_cpa_proxy", Type: "boolean", Default: defaults.UseCPAProxy,
+			Description: "Use the CPA proxy for agy sign-in, model requests, usage checks and remote attachments. " +
+				"Requires a valid CPA proxy URL. Changing the route restarts resident agy processes.",
 		},
 		{
 			Name: "workdir", Type: "string", Default: defaults.Workdir,

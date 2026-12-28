@@ -4,7 +4,8 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const html = readFileSync(new URL('../internal/plugin/accounts_page.html', import.meta.url), 'utf8');
-const script = html.replace('__PROVIDER_JSON__', '"agy-relay"').match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = html.replace('__PROVIDER_JSON__', '"agy-relay"').replace('__PLUGIN_ID_JSON__', '"cpa-agy-relay"')
+  .match(/<script>([\s\S]*?)<\/script>/)[1];
 const origin = 'http://localhost:8317';
 const host = new URL(origin).host;
 const userAgent = 'test-browser';
@@ -90,12 +91,116 @@ for (const version of [1, 2]) {
   test(`reuses a same-origin CPAMC v${version} remembered login`, async () => {
     assert.deepEqual(await accountsPageRequests(rememberedLogin(version, origin)), [
       { url: '/v0/management/agy-relay/accounts', authorization: `Bearer ${managementKey}` },
+      { url: '/v0/management/agy-relay/proxy', authorization: `Bearer ${managementKey}` },
     ]);
   });
 }
 
 test('does not send a remembered key for a different origin', async () => {
   assert.deepEqual(await accountsPageRequests(rememberedLogin(2, 'http://127.0.0.1:8317')), []);
+});
+
+test('a stalled quota query cannot block the proxy switch or overwrite a newer route', async () => {
+  const {getElementById: get, makeEl} = pageElements();
+  const window = {addEventListener() {}};
+  window.parent = window;
+  const off = {enabled:false, state:'disabled'};
+  const on = {enabled:true, state:'configured', protocol:'http', address:'proxy.example:8123'};
+  let current = off, complete;
+  const ok = data => ({ok:true, json:async () => data});
+  runInNewContext(script, {
+    window, TextEncoder, TextDecoder, atob, URL, setTimeout, clearTimeout,
+    document: {documentElement:{}, getElementById:get, createElement: () => makeEl(), querySelectorAll: () => []},
+    location: {host, origin}, navigator: {language:'en-US', userAgent},
+    localStorage: {getItem: key => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null},
+    fetch: async (path, req) => {
+      if (path.endsWith('/proxy')) return ok(current);
+      if (path.endsWith('/accounts')) {
+        if (current === off) return new Promise(resolve => { complete = () => resolve(ok({accounts:[], proxy:off})); });
+        return ok({accounts:[], proxy:on});
+      }
+      assert.equal(req.method, 'PUT');
+      current = on;
+      return ok({});
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(get('proxyStatus').textContent, 'Off');
+  const toggle = get('proxyToggle');
+  assert.equal(toggle.disabled, false);
+  toggle.checked = true;
+  await toggle.dispatch('change');
+  await new Promise(setImmediate);
+  complete();
+  await new Promise(setImmediate);
+  assert.equal(get('proxyStatus').textContent, 'Configured');
+  assert.equal(toggle.checked, true);
+  assert.equal(get('refreshBtn').disabled, false);
+});
+
+test('CPA proxy switch saves only the flag and waits for the running plugin', async () => {
+  const {getElementById: get, makeEl} = pageElements();
+  const window = {addEventListener() {}};
+  window.parent = window;
+  const writes = [];
+  let current = {enabled:false, state:'disabled'};
+  let pending, fail = false;
+  runInNewContext(script, {
+    window, TextEncoder, TextDecoder, atob, URL, clearTimeout, setTimeout: fn => setImmediate(fn),
+    document: {documentElement:{}, getElementById:get, createElement: () => makeEl(), querySelectorAll: () => []},
+    location: {host, origin}, navigator: {language:'zh-CN', userAgent},
+    localStorage: {getItem: key => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null},
+    fetch: async (path, req) => {
+      assert.equal(req.headers.Authorization, 'Bearer ' + managementKey);
+      const ok = data => ({ok:true, json:async () => data});
+      if (path.startsWith('/v0/management/agy-relay/accounts')) return ok({accounts:[],proxy:current});
+      if (path === '/v0/management/agy-relay/proxy') {
+        if (pending) {
+          const old = current;
+          current = pending;
+          pending = null;
+          return ok(old);
+        }
+        return ok(current);
+      }
+      assert.equal(path, '/v8/management/config/plugins/configs/cpa-agy-relay/use_cpa_proxy');
+      assert.equal(req.method, 'PUT');
+      assert.equal(req.headers['Content-Type'], 'application/json');
+      writes.push(req.body);
+      if (fail) return {ok:false,status:409,json:async()=>({error:'conflict'})};
+      pending = JSON.parse(req.body)
+        ? {enabled:true,state:'configured',protocol:'socks5',address:'host.docker.internal:7890'}
+        : {enabled:false,state:'disabled'};
+      return ok({status:'ok'});
+    },
+  });
+  await new Promise(setImmediate);
+  const toggle = get('proxyToggle');
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  const changing = toggle.dispatch('change');
+  assert.equal(toggle.disabled, true);
+  await changing;
+  assert.equal(toggle.checked, true);
+  assert.equal(get('proxyStatus').textContent, '已配置');
+  assert.match(get('proxyAddress').textContent, /SOCKS5.*host\.docker\.internal:7890/);
+  fail = true;
+  toggle.checked = false;
+  await toggle.dispatch('change');
+  assert.equal(toggle.checked, true);
+  assert.match(get('message').textContent, /保存失败/);
+  fail = false;
+  toggle.checked = false;
+  await toggle.dispatch('change');
+  assert.equal(get('proxyStatus').textContent, '已关闭');
+  assert.equal(get('proxyAddress').textContent, '');
+  assert.deepEqual(writes, ['true','false','false']);
+  current = {enabled:true,state:'missing'};
+  await get('refreshBtn').dispatch('click');
+  await new Promise(setImmediate);
+  assert.equal(get('proxyStatus').textContent, '未配置');
+  assert.equal(toggle.disabled, false);
+  assert.equal(get('addBtn').disabled, true);
 });
 
 test('quota cards label history, expire open windows and recover on manual refresh', async () => {
@@ -144,7 +249,7 @@ test('quota cards label history, expire open windows and recover on manual refre
   onExpiry.fn();
   assert.match(textOf(card()), /5 小时.*已过期，额度未知.*64%/);
   assert.doesNotMatch(textOf(card()), /2%/);
-  assert.equal(requests.length, 1);
+  assert.deepEqual(requests, ['/v0/management/agy-relay/accounts', '/v0/management/agy-relay/proxy']);
   const toggle = getElementById('privacyToggle');
   toggle.checked = true;
   await toggle.dispatch('change');
@@ -309,5 +414,5 @@ test('tracks the panel language while an OAuth form is open', async () => {
     assert.equal(code.value, 'partly-entered-code');
     assert.equal(getElementById('loginUrlInput').value, url);
   }
-  assert.deepEqual(requests, ['/v0/management/agy-relay/accounts', '/v8/management/oauth/auth-url?provider=agy-relay']);
+  assert.deepEqual(requests, ['/v0/management/agy-relay/accounts', '/v0/management/agy-relay/proxy', '/v8/management/oauth/auth-url?provider=agy-relay']);
 });

@@ -62,6 +62,18 @@ func runPluginTests(m *testing.M) int {
 }
 
 func fakeUsage() error {
+	if want := os.Getenv("CPA_TEST_PROXY"); want != "" {
+		for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+			if os.Getenv(key) != want {
+				return fmt.Errorf("wrong child environment for %s", key)
+			}
+		}
+		for _, key := range []string{"NO_PROXY", "no_proxy"} {
+			if os.Getenv(key) != "localhost,127.0.0.1,::1" {
+				return fmt.Errorf("unsafe bypass for %s", key)
+			}
+		}
+	}
 	version := "1.5.23"
 	expected := []string{"usage", "--json"}
 	if os.Getenv("CPA_TEST_LEGACY_USAGE") == "1" {

@@ -145,6 +145,7 @@ type acpClient struct {
 	models   acpModelSet
 
 	agentVersion      string
+	useCPAProxy       bool
 	promptCaps        acpPromptCapabilities
 	supportsTurnUsage bool
 	resumeMethod      string
@@ -542,6 +543,11 @@ func (c *acpClient) wrapErr(err error) error {
 		return classifyAgyError(err, "")
 	default:
 		err = classifyAgyError(err, c.stderr.String())
+	}
+	// Every account shares this route. Rotating credentials would put
+	// otherwise healthy accounts into cooldown during a proxy outage.
+	if c.useCPAProxy && proxyConnectionFailed(err.Error()) {
+		return NewError(CodeRequestScoped, "CPA proxy unavailable. Check its address and authentication settings.", http.StatusBadGateway)
 	}
 	// Only setACPModel can corroborate a rejection with the current catalog.
 	if AsError(err).Code == errorCodeModelNotFound {

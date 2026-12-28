@@ -19,6 +19,9 @@ func prepareExecution(req Request) (agyExecution, error) {
 	if err != nil {
 		return agyExecution{}, err
 	}
+	if err := cfg.ValidateProxy(); err != nil {
+		return agyExecution{}, err
+	}
 	chat, err := req.readTurn()
 	if err != nil {
 		return agyExecution{}, err

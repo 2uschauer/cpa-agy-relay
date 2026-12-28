@@ -418,7 +418,7 @@ func TestSSRFBlocksLoopbackAndPrivateURLs(t *testing.T) {
 	}
 
 	// Verify CheckRedirect strips Referer before forwarding to a redirect target and blocks HTTP downgrade.
-	client := newSSRFSafeHTTPClient()
+	client := newSSRFSafeHTTPClient(DefaultConfig())
 	redirectReq, _ := http.NewRequest(http.MethodGet, "https://cdn.example.com/target.png", nil)
 	redirectReq.Header.Set("Referer", "https://signed.example.com/secret?token=abc")
 	prevReq, _ := http.NewRequest(http.MethodGet, "https://signed.example.com/secret?token=abc", nil)
@@ -595,6 +595,31 @@ func TestACPPlanSessionReuseSkipsHistoricalAttachmentFetch(t *testing.T) {
 	defer plan2.release()
 	if plan2.reuse == nil || plan2.reuse.sessionID != "sess-hist" {
 		t.Fatalf("expected retained session reuse, got %+v", plan2.reuse)
+	}
+}
+
+func TestProxyFailureDoesNotCoolDownEveryAccount(t *testing.T) {
+	c := &acpClient{useCPAProxy: true, stderr: &tailBuffer{max: 2048}}
+	for _, msg := range []string{
+		"proxyconnect tcp: dial tcp 127.0.0.1:7890: connection refused",
+		"socks connect tcp 127.0.0.1:7890->example.com:443: connection not allowed",
+		"407 Proxy Authentication Required",
+	} {
+		e := AsError(c.wrapErr(&acpRPCError{Message: msg}))
+		if e.Code != CodeRequestScoped || e.HTTPStatus != 502 || e.Retryable {
+			t.Fatalf("unexpected classification for %q: %+v", msg, e)
+		}
+	}
+	if e := AsError(c.wrapErr(&acpRPCError{Message: "please sign in"})); e.HTTPStatus != 401 {
+		t.Fatalf("actual account failure hidden by proxy policy: %+v", e)
+	}
+	_, _ = c.stderr.Write([]byte("CPA proxy unavailable"))
+	if e := AsError(c.wrapErr(errors.New("agy acp exited"))); e.Code != CodeRequestScoped {
+		t.Fatalf("ACP proxy exit error: %+v", e)
+	}
+	c.useCPAProxy = false
+	if e := AsError(c.wrapErr(errors.New("agy acp exited"))); e.Code == CodeRequestScoped {
+		t.Fatal("disabled setting changed inherited error handling")
 	}
 }
 

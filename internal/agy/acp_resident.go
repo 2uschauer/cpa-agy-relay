@@ -236,6 +236,10 @@ func acquireResident(ctx context.Context, cfg Config, admission acpAdmission) (*
 	acpPool.Lock()
 	generation, reconciled := acpPool.generation, acpPool.reconciled
 	for {
+		if err := cfg.ValidateProxy(); err != nil {
+			acpPool.Unlock()
+			return nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			acpPool.Unlock()
 			// The caller can have a shorter deadline than the slot wait.

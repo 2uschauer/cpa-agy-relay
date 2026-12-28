@@ -2,6 +2,8 @@ package agy
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -69,44 +71,71 @@ func validateRemoteURL(rawURL string) (*url.URL, error) {
 	return u, nil
 }
 
-func newSSRFSafeHTTPClient() *http.Client {
-	if remoteFetchClientOverride != nil {
-		return remoteFetchClientOverride
+// Check the destination before proxy selection. A Transport.DialContext
+// guard alone would validate the proxy itself and let it resolve an
+// unchecked destination. Pin each hop but keep the original HTTP and TLS name.
+type attachmentTransport struct {
+	proxy  *url.URL
+	lookup func(context.Context, string) ([]net.IPAddr, error)
+	roots  *x509.CertPool
+}
+
+func (t *attachmentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host, port := req.URL.Hostname(), req.URL.Port()
+	if port == "" {
+		port = "443"
+	}
+	ips, err := t.lookup(req.Context(), host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no IP addresses resolved for %s", host)
+	}
+	for _, addr := range ips {
+		if isDisallowedIP(addr.IP) {
+			return nil, fmt.Errorf("refusing connection to non-public IP %s", addr.IP)
+		}
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			var safeIPs []net.IPAddr
-			for _, ipAddr := range ips {
-				if isDisallowedIP(ipAddr.IP) {
-					return nil, fmt.Errorf("refusing connection to non-public IP %s", ipAddr.IP)
-				}
-				safeIPs = append(safeIPs, ipAddr)
-			}
-			if len(safeIPs) == 0 {
-				return nil, fmt.Errorf("no IP addresses resolved for %s", host)
-			}
-			var lastErr error
-			for _, ipAddr := range safeIPs {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-			}
-			return nil, lastErr
-		},
+		DialContext:         dialer.DialContext,
+		DisableKeepAlives:   true,
+		TLSClientConfig:     &tls.Config{ServerName: host, RootCAs: t.roots},
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	if t.proxy != nil {
+		transport.Proxy = http.ProxyURL(t.proxy)
+		if t.proxy.Scheme == "https" {
+			// The outer TLS connection authenticates the proxy. The inner
+			// one uses the original attachment hostname after CONNECT.
+			outer := &tls.Dialer{NetDialer: dialer, Config: &tls.Config{RootCAs: t.roots}}
+			transport.DialTLSContext = outer.DialContext
+		}
+	}
+	for _, addr := range ips {
+		pinned := req.Clone(req.Context())
+		pinned.URL.Host = net.JoinHostPort(addr.IP.String(), port)
+		pinned.Host = req.URL.Host
+		var resp *http.Response
+		resp, err = transport.RoundTrip(pinned)
+		if err == nil {
+			resp.Request = req
+			return resp, nil
+		}
+		if req.Context().Err() != nil {
+			break
+		}
+	}
+	return nil, err
+}
+
+func newSSRFSafeHTTPClient(cfg Config) *http.Client {
+	if remoteFetchClientOverride != nil {
+		return remoteFetchClientOverride
 	}
 	return &http.Client{
-		Transport: transport,
+		Transport: &attachmentTransport{proxy: cfg.proxy.endpoint, lookup: net.DefaultResolver.LookupIPAddr},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= acpMaxRedirects {
 				return fmt.Errorf("too many redirects")
@@ -123,13 +152,17 @@ func fetchRemoteAttachment(rawURL string, maxBytes int64) ([]byte, string, error
 	if _, err := validateRemoteURL(rawURL); err != nil {
 		return nil, "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), acpImageFetchTimeout)
+	cfg := CurrentConfig()
+	if err := cfg.ValidateProxy(); err != nil {
+		return nil, "", err
+	}
+	ctx, cancel := context.WithTimeout(cfg.RouteContext(), acpImageFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
-	client := newSSRFSafeHTTPClient()
+	client := newSSRFSafeHTTPClient(cfg)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetching attachment: %w", err)

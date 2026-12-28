@@ -16,6 +16,8 @@ Use **CPA v8** with dynamic plugin support. Install the [official Antigravity CL
 
 Panel sign-in supports Linux and macOS. [Manual sign-in on Windows](docs/setup.md#windows) · [Docker paths and storage](docs/setup.md#docker)
 
+To use CPA's proxy for Google sign-in, set the proxy URL in CPA, then turn on **Use CPA proxy** in **AgyRelay accounts** before adding an account. This opt-in setting covers server requests for all accounts. The Google sign-in page still uses your browser's network. [Proxy setup and scope](docs/reference.md#use-the-cpa-proxy)
+
 ## Send your first request
 
 Start a new chat with `agy-relay/default`. To test a local CPA instance from your terminal, set `CPA_API_KEY` to your CPA key and run the following command.

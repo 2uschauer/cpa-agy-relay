@@ -64,6 +64,26 @@ func NewDiscoveryFixture(t *testing.T) discoveryEnv {
 	return discoveryEnv{authDir: authDir, Root: root, callLog: callLog, cfg: cfg}
 }
 
+func TestFallbackModelDiscoveryUsesCPAProxy(t *testing.T) {
+	f := NewDiscoveryFixture(t)
+	t.Setenv("HTTPS_PROXY", "http://ambient:3128")
+	t.Setenv("NO_PROXY", "*")
+	script := strings.Replace(fakeModelsAgy, `echo "$HOME"`, `echo "$HTTPS_PROXY $NO_PROXY"`, 1)
+	if err := os.WriteFile(f.cfg.BinaryPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.UseCPAProxy = true
+	SetConfig(f.cfg)
+	RememberCPAProxy("socks5h://proxy.example:7890")
+	if _, err := ModelsForAccount(nil); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(f.callLog)
+	if err != nil || string(log) != "socks5h://proxy.example:7890 localhost,127.0.0.1,::1\n" {
+		t.Fatalf("unexpected fallback command environment %q, %v", log, err)
+	}
+}
+
 func (e discoveryEnv) Account(t *testing.T, name string, signedIn bool) string {
 	t.Helper()
 	home := filepath.Join(e.Root, name)

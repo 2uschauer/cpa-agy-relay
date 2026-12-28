@@ -34,6 +34,33 @@
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
   .privacy { display: inline-flex; gap: 6px; align-items: center; margin-inline-start: auto; }
   .summary { color: var(--muted); margin: 0 0 12px; }
+  .proxy { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 20px;
+           border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+  .proxy-icon { flex: none; color: var(--muted); }
+  .proxy-info { min-width: 0; flex: 1; }
+  .proxy label { font-weight: 600; cursor: pointer; }
+  .proxy-status { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+  .proxy-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .proxy-status.configured { color: var(--ok); }
+  .proxy-status.invalid, .proxy-status.missing, .proxy-warning { color: var(--warn); }
+  .proxy code { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  .proxy p { font-size: 13px; margin: 4px 0 0; }
+  .proxy-hint { color: var(--muted); }
+  .proxy-switch { flex: none; appearance: none; width: 42px; height: 24px; margin: 0; border: 0; border-radius: 16px;
+                  cursor: pointer; background: #737c89; padding: 3px; transition: background .15s; }
+  .proxy-switch::before { content: ""; display: block; width: 18px; height: 18px; border-radius: 50%;
+                          background: white; box-shadow: 0 1px 3px #0003; transition: transform .15s; }
+  .proxy-switch:checked { background: var(--accent); }
+  .proxy-switch:checked::before { transform: translateX(18px); }
+  .proxy-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .proxy-switch:disabled { opacity: .55; cursor: default; }
+  @media (prefers-reduced-motion: reduce) { .proxy-switch, .proxy-switch::before { transition: none; } }
+  @media (max-width: 540px) {
+    body { padding: 16px; }
+    .proxy { padding: 12px; align-items: flex-start; }
+    .proxy-icon { display: none; }
+    .proxy code { width: 100%; }
+  }
   .panel { border: 1px solid var(--border); background: var(--card); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
   .panel h2 { font-size: 15px; margin: 0 0 8px; }
   .panel ol { margin: 0 0 12px; padding-left: 20px; }
@@ -74,6 +101,25 @@
 <p class="lead" data-zh="管理 CLIProxyAPI 用于发送 Antigravity 请求的账号，查看各账号的剩余额度。">Manage the accounts CLIProxyAPI uses to run Antigravity requests and check each account’s usage limits.</p>
 
 <main>
+  <section id="proxyPanel" class="proxy hidden" aria-labelledby="proxyLabel">
+    <svg class="proxy-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+      <rect x="9" y="2" width="6" height="6" rx="1.4"/><rect x="2" y="16" width="6" height="6" rx="1.4"/><rect x="16" y="16" width="6" height="6" rx="1.4"/>
+      <path d="M12 8v4M5 16v-4h14v4"/>
+    </svg>
+    <div class="proxy-info">
+      <div class="row">
+        <label id="proxyLabel" for="proxyToggle" data-zh="使用 CPA 代理">Use CPA proxy</label>
+        <span id="proxyStatus" class="proxy-status" role="status"></span>
+        <code id="proxyAddress"></code>
+      </div>
+      <p class="proxy-hint" id="proxyHint" data-zh="适用于所有账号的服务端登录、令牌刷新、模型请求、额度查询和附件下载。切换会重启 agy，Google 授权页仍使用浏览器网络。">Covers server-side sign-in, token refresh, model requests, quota checks and downloads for all accounts. Switching restarts agy. Google authorization still uses your browser’s network.</p>
+      <p id="proxyWarning" class="proxy-warning hidden" role="status">
+        <span data-zh="外网请求已暂停。请在 CPA 网络配置中设置有效的代理 URL，或关闭此开关。">Outbound requests are blocked. Set a valid proxy URL in CPA network settings or turn this switch off.</span>
+        <a href="/management.html#/config" target="_top" data-zh="打开配置面板">Open configuration</a>
+      </p>
+    </div>
+    <input class="proxy-switch" id="proxyToggle" type="checkbox" role="switch" disabled aria-describedby="proxyStatus proxyAddress proxyHint proxyWarning">
+  </section>
   <div class="toolbar">
     <button id="addBtn" class="primary" disabled data-zh="添加账号">Add account</button>
     <button id="refreshBtn" disabled>Refresh limits</button>
@@ -131,18 +177,24 @@
 <script>
 (() => {
   const PROVIDER = __PROVIDER_JSON__;
+  const PLUGIN_ID = __PLUGIN_ID_JSON__;
   const AUTH_STORE = 'cli-proxy-auth';
   const ENC_PREFIX = 'enc::v2::';
   const LEGACY_ENC_PREFIX = 'enc::v1::';
   const PRIVACY_STORE = 'agy-relay-accounts-hide-email';
   const $ = (id) => document.getElementById(id);
   const zh = {
+    'Off': '已关闭', 'Configured': '已配置', 'Not configured': '未配置', 'Invalid URL': '地址无效',
+    'Syncing…': '正在同步…', 'Saving…': '正在保存…',
+    'Could not save proxy settings.': '代理设置保存失败。',
+    'Proxy setting saved. Refresh to check whether it has taken effect.': '代理设置已保存，请刷新确认是否生效。',
     'Refresh limits': '刷新额度', 'Refreshing…': '正在刷新…', 'Loading accounts…': '正在加载账号…',
     'Enabled': '已启用', 'Disabled': '已停用', 'Not signed in': '未登录',
     'Enable': '启用', 'Disable': '停用', 'Remove': '移除',
     'Remove account?': '移除账号？', 'Remove {account}?': '移除 {account}？', 'Account {number}': '账号 {number}',
     '{enabled} enabled · {disabled} disabled · {unsigned} not signed in': '已启用 {enabled} 个 · 已停用 {disabled} 个 · 未登录 {unsigned} 个',
     'Usage tracking is off': '用量跟踪已关闭',
+    'No Antigravity accounts yet.': '还没有 Antigravity 账号。',
     'No Antigravity accounts yet. Click “Add account” to sign one in.': '还没有 Antigravity 账号。点击“添加账号”即可登录。',
     'Home: {path}': '主目录：{path}', 'CLIProxyAPI user home': 'CLIProxyAPI 用户主目录',
     'Gemini Models': 'Gemini 模型', 'Claude and GPT models': 'Claude 和 GPT 模型',
@@ -216,7 +268,10 @@
   let message = null;
   let pendingRemoval = null;
   let loading = false;
+  let loadVersion = 0;
   let mutating = false;
+  let proxy = null;
+  let proxyTarget = null;
   let disconnected = false;
   let hideEmail = false;
   try { hideEmail = localStorage.getItem(PRIVACY_STORE) === '1'; } catch (_) {}
@@ -265,11 +320,12 @@
   async function directRequest(method, path, body) {
     const key = panelKey();
     if (!key) throw requestError(401);
+    const hasBody = body !== undefined;
     const res = await fetch(path, {
       method,
       cache: 'no-store',
-      headers: { 'Authorization': 'Bearer ' + key, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { 'Authorization': 'Bearer ' + key, ...(hasBody ? { 'Content-Type': 'application/json' } : {}) },
+      body: hasBody ? JSON.stringify(body) : undefined,
     });
     let data = null;
     try { data = await res.json(); } catch (_) {}
@@ -281,6 +337,10 @@
     switch (action) {
       case 'list':
         return directRequest('GET', '/v0/management/' + PROVIDER + '/accounts' + (params.refresh ? '?refresh=1' : ''));
+      case 'set-proxy':
+        return directRequest('PUT', '/v8/management/config/plugins/configs/' + encodeURIComponent(PLUGIN_ID) + '/use_cpa_proxy', params.enabled);
+      case 'proxy':
+        return directRequest('GET', '/v0/management/' + PROVIDER + '/proxy');
       case 'set-disabled':
         return directRequest('PATCH', '/v8/management/credentials/status', { name: params.file, disabled: params.disabled });
       case 'remove':
@@ -313,6 +373,7 @@
   function disconnect() {
     disconnected = true;
     report = null;
+    proxy = null;
     if ($('removeDialog').open) $('removeDialog').close('keep');
     endLogin();
     showMessage('');
@@ -391,12 +452,28 @@
       time && !failed ? el('div', { class: 'meta' }, t('Limits checked {time}', { time })) : null);
   }
 
+  function renderProxy() {
+    $('proxyPanel').classList.toggle('hidden', !proxy);
+    if (!proxy) return;
+    const toggle = $('proxyToggle');
+    toggle.checked = proxyTarget ?? proxy.enabled;
+    toggle.disabled = mutating || Boolean(login);
+    const labels = {disabled: 'Off', configured: 'Configured', missing: 'Not configured', invalid: 'Invalid URL', pending: 'Syncing…'};
+    const state = proxyTarget === null ? proxy.state : 'saving';
+    $('proxyStatus').className = 'proxy-status ' + state;
+    $('proxyStatus').textContent = t(state === 'saving' ? 'Saving…' : labels[state]);
+    $('proxyAddress').textContent = state === 'configured' ? proxy.protocol.toUpperCase() + ' · ' + proxy.address : '';
+    $('proxyWarning').classList.toggle('hidden', state !== 'missing' && state !== 'invalid');
+  }
+
   function render() {
     if (expiryTimer !== null) clearTimeout(expiryTimer);
     nextExpiry = Infinity;
     const list = $('accounts');
+    renderProxy();
     $('accessNote').classList.toggle('hidden', !disconnected);
-    $('addBtn').disabled = disconnected || !report || loading || mutating || Boolean(login);
+    const blocked = proxy?.enabled && proxy.state !== 'configured';
+    $('addBtn').disabled = disconnected || !report || loading || mutating || Boolean(login) || Boolean(blocked);
     $('refreshBtn').disabled = disconnected || loading || mutating;
     $('refreshBtn').textContent = t(loading ? 'Refreshing…' : 'Refresh limits');
     $('copyLoginUrlBtn').textContent = t(copyTimer ? 'Copied' : 'Copy URL');
@@ -417,7 +494,7 @@
       : '';
     list.replaceChildren(...(accounts.length
       ? accounts.map(accountCard)
-      : [el('div', { class: 'empty-state' }, t('No Antigravity accounts yet. Click “Add account” to sign one in.'))]));
+      : [el('div', { class: 'empty-state' }, t(blocked ? 'No Antigravity accounts yet.' : 'No Antigravity accounts yet. Click “Add account” to sign one in.'))]));
     // Expire values on an open page without polling the CLI.
     if (Number.isFinite(nextExpiry)) {
       expiryTimer = setTimeout(render, Math.min(nextExpiry - Date.now(), 2147483647));
@@ -425,20 +502,26 @@
   }
 
   async function load(refresh) {
-    if (loading || disconnected) return;
+    if (disconnected) return;
+    const version = ++loadVersion;
     loading = true;
     render();
     try {
       const nextReport = await request('list', { refresh });
+      if (version !== loadVersion || disconnected) return;
       if (!Array.isArray(nextReport?.accounts)) throw new Error('Unexpected response from CLIProxyAPI.');
       loadFailed = false;
-      if (!disconnected) report = nextReport;
+      report = nextReport;
+      if (proxyTarget === null && nextReport.proxy) proxy = nextReport.proxy;
     } catch (error) {
+      if (version !== loadVersion || disconnected) return;
       loadFailed = true;
       reportError('Could not load accounts.', error);
     } finally {
-      loading = false;
-      render();
+      if (version === loadVersion) {
+        loading = false;
+        render();
+      }
     }
   }
 
@@ -455,6 +538,63 @@
     } catch (error) {
       reportError(failure, error);
     } finally {
+      mutating = false;
+      render();
+    }
+  }
+
+  // A quota query can take 45 seconds when the current route is down.
+  // Let the user change it immediately, then discard the old list response.
+  async function readInitialProxy() {
+    const version = loadVersion;
+    try {
+      for (let i = 0; i < 20; i++) {
+        if (i) await new Promise(resolve => setTimeout(resolve, 250));
+        if (disconnected || version !== loadVersion || mutating) return;
+        const status = await request('proxy');
+        if (disconnected || version !== loadVersion || mutating || !status?.state) return;
+        if (report?.proxy && report.proxy.state !== 'pending') return;
+        proxy = status;
+        render();
+        if (status.state !== 'pending') {
+          if (report?.proxy?.state === 'pending') void load(false);
+          return;
+        }
+      }
+    } catch (error) {
+      // The accounts response also includes the status.
+      if (error.auth) disconnect();
+    }
+  }
+
+  async function setProxy() {
+    if (mutating || disconnected || login || !proxy) return;
+    proxyTarget = $('proxyToggle').checked;
+    mutating = true;
+    showMessage('');
+    render();
+    let saved = false;
+    try {
+      await request('set-proxy', {enabled: proxyTarget});
+      saved = true;
+      // A successful file update can precede the host's reload. Wait for
+      // the runtime, without starting a quota command on each poll.
+      for (let i = 0; i < 20; i++) {
+        if (i) await new Promise(resolve => setTimeout(resolve, 250));
+        const status = await request('proxy');
+        if (disconnected) return;
+        proxy = status;
+        if (status.enabled === proxyTarget && status.state !== 'pending') {
+          proxyTarget = null;
+          void load(false);
+          return;
+        }
+      }
+      showMessage('Proxy setting saved. Refresh to check whether it has taken effect.');
+    } catch (error) {
+      reportError(saved ? 'Proxy setting saved. Refresh to check whether it has taken effect.' : 'Could not save proxy settings.', error);
+    } finally {
+      proxyTarget = null;
       mutating = false;
       render();
     }
@@ -620,6 +760,7 @@
     }
   }
 
+  $('proxyToggle').addEventListener('change', setProxy);
   $('privacyToggle').addEventListener('change', () => {
     hideEmail = $('privacyToggle').checked;
     try { localStorage.setItem(PRIVACY_STORE, hideEmail ? '1' : '0'); } catch (_) {}
@@ -638,8 +779,10 @@
     await cancelSession(state);
   });
   syncLanguage();
-  if (panelKey()) void load(false);
-  else disconnect();
+  if (panelKey()) {
+    void load(false);
+    void readInitialProxy();
+  } else disconnect();
 })();
 </script>
 </body>

@@ -164,6 +164,7 @@ All fields below belong under `plugins.configs.cpa-agy-relay`. You can omit fiel
 | Field | Default | Description |
 | --- | --- | --- |
 | `binary_path` | `agy` | Official Antigravity CLI executable or absolute path. |
+| `use_cpa_proxy` | `false` | Route server requests for every account through [CPA's proxy](#use-the-cpa-proxy). Requires a valid CPA proxy URL when enabled. |
 | `workdir` | empty | Base directory for media handling and session scoping. ACP processes and sessions use private directories. |
 | `request_timeout` | `30m` | Time budget for an ACP turn or a native MCP tool chain. Use a positive duration. |
 | `dangerously_skip_permissions` | `false` | Legacy setting accepted for compatibility. Forwarded ACP requests always enforce client permissions. |
@@ -187,6 +188,16 @@ All fields below belong under `plugins.configs.cpa-agy-relay`. You can omit fiel
 | `mcp_max_concurrent_per_account` | `0` | Maximum live native MCP chains per resolved AGY home. Use a nonnegative integer. Zero applies only the global limit. |
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
 | `accounts_dir` | empty | Holds one agy home per account. Panel logins default to `~/.agy-relay-accounts`. Keep this directory outside CPA's `auth-dir`. See [Multiple accounts](#multiple-accounts). |
+
+### Use the CPA proxy
+
+1. Set the proxy URL in CPA's network settings (`requests.proxy-url`). HTTP, HTTPS, SOCKS5 and SOCKS5H are supported. For example, a Docker Desktop container that can reach a proxy on its host can use `socks5://host.docker.internal:7890`. Inside a container, `127.0.0.1` points to the container itself.
+2. Turn on **Use CPA proxy** in **AgyRelay accounts**, or enable `use_cpa_proxy` in **Plugins → Installed → AgyRelay → Edit configuration** and save. Both controls change the same setting for all accounts. With the default setting off, `agy` inherits CPA's process environment and the plugin downloads remote attachments directly.
+3. Check the protocol and address on the accounts page before signing in or refreshing usage. **Configured** means the plugin received a valid URL. Reachability depends on the machine or container running CPA.
+
+When enabled, the proxy covers server-side Google code exchange, token refresh by `agy`, model discovery, inference, quota checks and remote attachment downloads. A proxy supplied by CPA for one OAuth session applies only to that sign-in. Browser authorization, tools run by your client and loopback MCP traffic are unaffected. For attachments, the server still resolves each destination and checks every address on every redirect to block private targets.
+
+The plugin blocks outbound requests while waiting for CPA's settings or if the URL is missing or invalid. Proxy errors do not trigger a direct retry. Changing the switch or proxy endpoint retires existing `agy` processes and can interrupt active requests. Restart any unfinished sign-in. Use a trusted proxy and review the [security notes](../SECURITY.md#outbound-proxy).
 
 ### Long prompts over ACP
 

@@ -78,7 +78,7 @@ func startACP(parent context.Context, cfg Config, resident *acpResident) (*acpCl
 		return nil, fmt.Errorf("install ACP tool guard: %w", err)
 	}
 	c := &acpClient{
-		guardDir: guardDir, key: resident.key, home: cfg.AccountHome, resident: resident,
+		guardDir: guardDir, key: resident.key, home: cfg.AccountHome, resident: resident, useCPAProxy: cfg.UseCPAProxy,
 		cmd: cmd, writeCh: make(chan acpWriteReq, 16), pending: map[int64]chan acpReply{},
 		sessions: map[string]*acpSink{}, seeding: map[string]bool{}, bridges: map[string]*mcpBridge{},
 		dead: make(chan struct{}), exited: make(chan struct{}), stderr: &tailBuffer{max: acpStderrTailBytes},
@@ -92,7 +92,9 @@ func startACP(parent context.Context, cfg Config, resident *acpResident) (*acpCl
 		}
 	}()
 	cmd.Dir = guardDir
-	applyAccountEnv(cmd, cfg)
+	if err := cfg.ApplyCommandEnv(cmd); err != nil {
+		return nil, err
+	}
 	if native {
 		if err := attachMCP(c); err != nil {
 			return nil, err

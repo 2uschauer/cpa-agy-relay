@@ -224,6 +224,8 @@ def main() -> int:
         assert "mode" not in fields
         assert fields["max_prompt_action"]["Default"] == "split"
         assert fields["request_timeout"]["Default"] == "30m"
+        assert fields["use_cpa_proxy"]["Type"] == "boolean"
+        assert fields["use_cpa_proxy"]["Default"] is False
         assert fields["mcp_batch"]["Default"] is False
         assert fields["mcp_result_timeout"]["Default"] == "5m"
         assert fields["acp_max_processes"]["Default"] == 1

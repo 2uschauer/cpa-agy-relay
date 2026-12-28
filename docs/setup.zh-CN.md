@@ -2,7 +2,7 @@
 
 [中文首页](../README.zh-CN.md) · [使用参考](reference.zh-CN.md) · [English](setup.md)
 
-使用支持动态库插件的 CPA v8。Linux 的 `no-plugin` 构建无法加载插件。Docker 用户请先配置[容器挂载](#docker)。Linux（glibc）和 macOS 的 AMD64、ARM64 环境可在账号页安装[官方 Antigravity CLI](https://antigravity.google/product/antigravity-cli)。
+请使用支持动态库插件的 CPA v8.1.29 或更高版本。更早的版本缺少账号页所需的 v8 插件管理路由。Linux 的 `no-plugin` 构建无法加载插件。Docker 用户请先配置[容器挂载](#docker)。Linux（glibc）和 macOS 的 AMD64、ARM64 环境可在账号页安装[官方 Antigravity CLI](https://antigravity.google/product/antigravity-cli)。
 
 ## 1. 安装插件
 

@@ -507,7 +507,15 @@ def main() -> int:
 
         rc, management = call("management.register", {})
         routes = management.get("result", {}).get("routes", [])
-        assert {r["Method"] for r in routes if r["Path"] == "/agy-relay/runtime"} == {"GET", "POST"}
+        assert rc == 0 and {
+            ("GET", "/agy-relay/accounts"), ("GET", "/agy-relay/limits"), ("GET", "/agy-relay/proxy"),
+            ("GET", "/agy-relay/runtime"), ("POST", "/agy-relay/runtime"),
+        }.issubset({(r["Method"], r["Path"]) for r in routes}), management
+        rc, page = call("management.handle", {"Method": "GET", "Path": "/v0/resource/plugins/cpa-agy-relay/accounts"})
+        assert rc == 0 and page["result"]["StatusCode"] == 200
+        html = base64.b64decode(page["result"]["Body"])
+        assert b"/v8/management" in html and b"/v0/management" not in html
+        # CPA normalizes v8 plugin-routes to this internal path before management.handle.
         runtime_path = "/v0/management/agy-relay/runtime"
         rc, runtime = call("management.handle", {"Method": "GET", "Path": runtime_path})
         assert rc == 0 and runtime["result"]["StatusCode"] == 200
@@ -518,8 +526,6 @@ def main() -> int:
             rc, response = call("management.handle", {"Method": "POST", "Path": runtime_path,
                 "Body": base64.b64encode(json.dumps(body).encode()).decode()})
             assert rc == 0 and response["result"]["StatusCode"] == expected, response
-        if rc != 0 or not any(r.get("Path") == "/agy-relay/limits" for r in routes):
-            raise RuntimeError(f"expected /agy-relay/limits management route: {management}")
         rc, limits = call("management.handle", {"Method": "GET", "Path": "/v0/management/agy-relay/limits"})
         if rc != 0 or not limits.get("ok") or limits["result"]["StatusCode"] != 200:
             raise RuntimeError(f"limits route failed: {limits}")

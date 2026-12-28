@@ -57,6 +57,8 @@ type limitsReport struct {
 }
 
 func handleManagement(req managementRequest) managementResponse {
+	// CPA's v8 plugin-routes dispatcher still passes /v0/management/<subpath>
+	// to management.handle. The browser sends only v8 management requests.
 	path := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(req.Path), "/v0/management"), "/")
 	// Resource pages are served without management auth: only the static page lives there.
 	if page, ok := strings.CutPrefix(path, "/v0/resource/plugins/"+agy.PluginID); ok {

@@ -255,6 +255,7 @@
 (() => {
   const PROVIDER = __PROVIDER_JSON__;
   const PLUGIN_ID = __PLUGIN_ID_JSON__;
+  const PLUGIN_ROUTE = '/plugin-routes/' + encodeURIComponent(PLUGIN_ID) + '/' + encodeURIComponent(PROVIDER);
   const AUTH_STORE = 'cli-proxy-auth';
   const ENC_PREFIX = 'enc::v2::';
   const LEGACY_ENC_PREFIX = 'enc::v1::';
@@ -283,6 +284,10 @@
     'Installed agy {version}.': '已安装 agy {version}。', 'Switched to agy {version}.': '已切换到 agy {version}。',
     'Reinstalled agy {version}.': '已重新安装 agy {version}。',
     'Could not load CLI status. Recheck to try again.': '无法读取 CLI 状态。请重新检测。',
+    'This page requires CLIProxyAPI v8.1.29 or later. Upgrade CPA and reload the page.': '账号页需要 CLIProxyAPI v8.1.29 或更高版本。请升级 CPA 后重新加载页面。',
+    'AgyRelay is unavailable. Check that the plugin is enabled in CPA and reload the page.': 'AgyRelay 暂不可用。请在 CPA 中确认插件已启用，然后重新加载页面。',
+    'Invalid plugin identity from CLIProxyAPI. Reload the page.': 'CLIProxyAPI 返回的插件信息无效，请重新加载页面。',
+    'AgyRelay changed. Review the current status and try again.': 'AgyRelay 已重新加载。请核对当前状态后重试。',
     'Cannot reach the official release server. Check the network and proxy settings.': '无法访问官方发布服务。请检查网络和代理配置。',
     'The official release manifest could not be verified.': '官方发布清单无效，已停止安装。',
     'SHA-512 verification failed. The active CLI was left unchanged.': 'SHA-512 校验失败，当前 CLI 保持不变。',
@@ -424,54 +429,99 @@
     return '';
   }
 
-  function requestError(status, detail) {
+  function requestError(status, detail, code) {
     const error = new Error(detail || 'The accounts request failed.');
     error.auth = status === 401 || status === 403;
+    error.status = status;
+    error.code = code;
     return error;
   }
 
-  async function directRequest(method, path, body) {
+  async function directRequest(method, path, body, headers) {
     const key = panelKey();
     if (!key) throw requestError(401);
     const hasBody = body !== undefined;
-    const res = await fetch(path, {
+    const res = await fetch('/v8/management' + path, {
       method,
       cache: 'no-store',
-      headers: { 'Authorization': 'Bearer ' + key, ...(hasBody ? { 'Content-Type': 'application/json' } : {}) },
+      redirect: 'error',
+      headers: { 'Authorization': 'Bearer ' + key, ...headers, ...(hasBody ? { 'Content-Type': 'application/json' } : {}) },
       body: hasBody ? JSON.stringify(body) : undefined,
     });
     let data = null;
     try { data = await res.json(); } catch (_) {}
-    if (!res.ok) throw requestError(res.status, (data && (data.message || data.error)) || `HTTP ${res.status}`);
+    if (!res.ok) throw requestError(res.status, data?.message || data?.error || `HTTP ${res.status}`, data?.error);
     return data;
   }
 
-  function request(action, params = {}) {
+  class PluginNotice extends Error {}
+
+  async function discoverPlugin() {
+    const data = await directRequest('GET', '/plugins');
+    const entry = Array.isArray(data?.plugins) && data.plugins.find(p => p?.id === PLUGIN_ID);
+    if (!entry || entry.registered === false || entry.effective_enabled === false || entry.fused) {
+      throw new PluginNotice('AgyRelay is unavailable. Check that the plugin is enabled in CPA and reload the page.');
+    }
+    const {runtime_generation: generation, artifact_sha256: digest} = entry;
+    if (generation === undefined) {
+      throw new PluginNotice('This page requires CLIProxyAPI v8.1.29 or later. Upgrade CPA and reload the page.');
+    }
+    if (!Number.isSafeInteger(generation) || generation <= 0 ||
+        (digest !== undefined && (typeof digest !== 'string' || !/^[a-f0-9]{64}$/i.test(digest)))) {
+      throw new PluginNotice('Invalid plugin identity from CLIProxyAPI. Reload the page.');
+    }
+    const headers = {'X-CPA-Plugin-Generation': String(generation)};
+    if (digest) headers['X-CPA-Plugin-SHA256'] = digest;
+    return headers;
+  }
+
+  // Share discovery across concurrent reads. An old response must not invalidate a newer snapshot.
+  let pluginSnapshot;
+  async function pluginRequest(method, path, body, retry = true) {
+    const snapshot = pluginSnapshot ??= discoverPlugin().catch(error => {
+      pluginSnapshot = null;
+      throw error;
+    });
+    const headers = await snapshot;
+    try {
+      const data = await directRequest(method, PLUGIN_ROUTE + path, body, headers);
+      return {data, snapshot};
+    } catch (error) {
+      if (error.status !== 409 || !['plugin_generation_mismatch', 'plugin_artifact_mismatch'].includes(error.code)) throw error;
+      if (pluginSnapshot === snapshot) pluginSnapshot = null;
+      if (method === 'GET' && retry) return pluginRequest(method, path, body, false);
+      throw new PluginNotice('AgyRelay changed. Review the current status and try again.');
+    }
+  }
+
+  async function request(action, params = {}) {
     switch (action) {
       case 'list':
-        return directRequest('GET', '/v0/management/' + PROVIDER + '/accounts' + (params.refresh ? '?refresh=1' : ''));
+        return (await pluginRequest('GET', '/accounts' + (params.refresh ? '?refresh=1' : ''))).data;
       case 'runtime':
-        return directRequest('GET', '/v0/management/' + PROVIDER + '/runtime');
+        return pluginRequest('GET', '/runtime');
       case 'runtime-action':
-        return directRequest('POST', '/v0/management/' + PROVIDER + '/runtime', {action:params.action});
+        // A quota or proxy refresh may have discovered a different instance since the CLI was displayed.
+        if (params.snapshot !== pluginSnapshot) throw new PluginNotice('AgyRelay changed. Review the current status and try again.');
+        return pluginRequest('POST', '/runtime', {action:params.action});
       case 'set-proxy':
-        return directRequest('PUT', '/v8/management/config/plugins/configs/' + encodeURIComponent(PLUGIN_ID) + '/use_cpa_proxy', params.enabled);
+        return directRequest('PUT', '/config/plugins/configs/' + encodeURIComponent(PLUGIN_ID) + '/use_cpa_proxy', params.enabled);
       case 'proxy':
-        return directRequest('GET', '/v0/management/' + PROVIDER + '/proxy');
+        return (await pluginRequest('GET', '/proxy')).data;
       case 'set-disabled':
-        return directRequest('PATCH', '/v8/management/credentials/status', { name: params.file, disabled: params.disabled });
+        return directRequest('PATCH', '/credentials/status', { name: params.file, disabled: params.disabled });
       case 'remove':
-        return directRequest('DELETE', '/v8/management/credentials?name=' + encodeURIComponent(params.file));
+        return directRequest('DELETE', '/credentials?name=' + encodeURIComponent(params.file));
       case 'start-login':
-        return directRequest('GET', '/v8/management/oauth/auth-url?provider=' + PROVIDER);
+        return directRequest('GET', '/oauth/auth-url?provider=' + PROVIDER);
       case 'submit-code': {
         const value = /^https?:\/\//i.test(params.value) ? { redirect_url: params.value } : { code: params.value };
-        return directRequest('POST', '/v8/management/oauth/callback', { provider: PROVIDER, state: params.state, ...value });
+        return directRequest('POST', '/oauth/callback', { provider: PROVIDER, state: params.state, ...value });
       }
       case 'poll-login':
-        return directRequest('GET', '/v8/management/oauth/status?state=' + encodeURIComponent(params.state));
+        return directRequest('GET', '/oauth/status?state=' + encodeURIComponent(params.state));
       case 'cancel-login':
-        return directRequest('DELETE', '/v8/management/oauth/session?state=' + encodeURIComponent(params.state));
+        return directRequest('DELETE', '/oauth/session?state=' + encodeURIComponent(params.state));
     }
   }
 
@@ -503,6 +553,7 @@
 
   function reportError(text, error) {
     if (error.auth) disconnect();
+    else if (error instanceof PluginNotice) showMessage(error.message, 'error');
     else showMessage(text, 'error', error.message);
   }
 
@@ -602,6 +653,7 @@
   };
   const cliActions = {check:'runtimeCheck', install:'runtimeInstall', update:'runtimeUpdate',
     reinstall:'runtimeReinstall', rollback:'runtimeRollback'};
+  let cliSnapshot;
   let cli = null, cliPending = '', cliFailure = '', cliTimer = null, cliRequest = 0;
   let pendingSwitch = '', dismissedMount = '', copyMountStatus = '', mountTimer = null;
 
@@ -698,18 +750,20 @@
     if (cliTimer !== null) clearTimeout(cliTimer);
     cliTimer = null;
     try {
-      const next = await request('runtime');
+      const {data:next, snapshot} = await request('runtime');
       if (requestID !== cliRequest || disconnected) return;
       if (!next?.source) throw new Error('status');
       const installed = (cli?.running || cliPending) && !next.running && !next.error && next.action !== 'check';
       cli = next;
+      cliSnapshot = snapshot;
       cliPending = cliFailure = '';
       if (cli.running) cliTimer = setTimeout(readRuntime, 750);
       if (installed) void load(false);
     } catch (error) {
       if (requestID !== cliRequest || disconnected) return;
       if (error.auth) return disconnect();
-      cliFailure = 'status';
+      if (error instanceof PluginNotice) showMessage(error.message, 'error');
+      cliFailure = error instanceof PluginNotice && !cli ? '' : 'status';
       cliPending = '';
       if (cli) cli = {...cli, running:false};
     }
@@ -718,16 +772,21 @@
 
   async function runRuntime(action) {
     if (!cli || disconnected || runtimeBusy() || $(cliActions[action]).disabled) return;
+    showMessage('');
     cliPending = action;
     cliFailure = '';
     ++cliRequest;
     render();
     try {
-      await request('runtime-action', {action});
+      await request('runtime-action', {action, snapshot:cliSnapshot});
       await readRuntime();
     } catch (error) {
       if (error.auth) return disconnect();
       cliPending = '';
+      if (error instanceof PluginNotice) {
+        showMessage(error.message, 'error');
+        return readRuntime();
+      }
       if (error.message === 'busy') return readRuntime();
       cliFailure = error.message;
       render();
@@ -811,6 +870,16 @@
     // Expire values on an open page without polling the CLI.
     if (Number.isFinite(nextExpiry)) {
       expiryTimer = setTimeout(render, Math.min(nextExpiry - Date.now(), 2147483647));
+    }
+  }
+
+  function refreshPage(refresh) {
+    const discover = !pluginSnapshot;
+    showMessage('');
+    void load(refresh);
+    if (discover) {
+      void readInitialProxy();
+      void readRuntime();
     }
   }
 
@@ -1094,7 +1163,7 @@
   $('addBtn').addEventListener('click', startLogin);
   $('copyLoginUrlBtn').addEventListener('click', copyLoginUrl);
   $('loginUrlInput').addEventListener('click', () => $('loginUrlInput').select());
-  $('refreshBtn').addEventListener('click', () => { showMessage(''); void load(true); });
+  $('refreshBtn').addEventListener('click', () => refreshPage(true));
   $('codeForm').addEventListener('submit', submitCode);
   $('removeDialog').addEventListener('close', confirmRemoval);
   $('cancelBtn').addEventListener('click', async () => {
@@ -1103,11 +1172,8 @@
     await cancelSession(state);
   });
   syncLanguage();
-  if (panelKey()) {
-    void load(false);
-    void readInitialProxy();
-    void readRuntime();
-  } else disconnect();
+  if (panelKey()) refreshPage(false);
+  else disconnect();
 })();
 </script>
 </body>

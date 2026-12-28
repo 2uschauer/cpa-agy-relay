@@ -190,6 +190,30 @@ All fields below belong under `plugins.configs.cpa-agy-relay`. You can omit fiel
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
 | `accounts_dir` | empty | Holds one agy home per account. An explicit value takes precedence. New panel logins use `data_dir/accounts` or `~/.agy-relay-accounts` on a native host without a data directory. Keep this directory outside CPA's `auth-dir`. See [Multiple accounts](#multiple-accounts). |
 
+### CPA v8 management routes
+
+The accounts page requires **CPA v8.1.29 or later**. It reads `GET /v8/management/plugins` and selects `cpa-agy-relay`. Every request under `/v8/management/plugin-routes/cpa-agy-relay/agy-relay/` carries `X-CPA-Plugin-Generation` from `runtime_generation`. When CPA supplies `artifact_sha256`, the page also sends `X-CPA-Plugin-SHA256`. CPA checks both values before invoking the plugin.
+
+| Method | Path under this prefix | Purpose |
+|---|---|---|
+| GET | `accounts` | List accounts and their limits. Add `?refresh=1` to refresh. |
+| GET | `limits` | Read usage limits. Add `?refresh=1` to refresh. |
+| GET | `proxy` | Read the effective proxy status. |
+| GET, POST | `runtime` | Check local CLI status or request a CLI operation. |
+
+To read CLI status from a script, set `CPA_MANAGEMENT_KEY` to the CPA management key. This example uses `curl` and `jq` with the required generation header.
+
+```bash
+base=http://127.0.0.1:8317/v8/management
+generation=$(curl -fsS -H "Authorization: Bearer $CPA_MANAGEMENT_KEY" "$base/plugins" |
+  jq -er '.plugins[] | select(.id == "cpa-agy-relay" and .effective_enabled and (.fused != true)) | .runtime_generation // empty') &&
+curl -fsS -H "Authorization: Bearer $CPA_MANAGEMENT_KEY" \
+  -H "X-CPA-Plugin-Generation: $generation" \
+  "$base/plugin-routes/cpa-agy-relay/agy-relay/runtime"
+```
+
+If CPA returns HTTP 409 with `plugin_generation_mismatch` or `plugin_artifact_mismatch`, fetch the plugin list again. The page retries a read once. For a CLI action, it refreshes status and lets you decide whether to submit the action again. A `busy` conflict means another CLI operation is running.
+
 ### Manage CLI versions
 
 Open **AgyRelay accounts** to see the platform, installation source, path and current version. Opening the page only inspects the local CLI. When `binary_path` is `agy`, AgyRelay searches `PATH` and standard locations before using the managed entry. Manual installations allow version checks only. On a native host without `data_dir`, the managed entry is `~/.agy-relay/bin/agy` and existing homes, keys and cache locations stay unchanged.
@@ -197,7 +221,7 @@ Open **AgyRelay accounts** to see the platform, installation source, path and cu
 - **Install agy** fetches Google’s HTTPS release manifest, verifies the download against its SHA-512 checksum and checks `agy --version` in an empty HOME. A failed install leaves the active CLI in place.
 - **Check for updates** only retrieves release information. Update when a new version is available. **Reinstall** downloads the latest official release again. AgyRelay sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for managed installations. Manual installations keep their original update behavior.
 - **Switch back** verifies the previous local executable and its version before reactivating it. Switching affects the executable only. Account data changes made by the upstream CLI remain in place. Back up first and avoid switching during active requests or sign-in.
-- The authenticated management endpoint is `/v0/management/agy-relay/runtime`. `GET` reads local status. `POST` accepts a JSON object with a single `action` field set to `check`, `install`, `update`, `reinstall` or `rollback`. After HTTP 202, use `GET` to read `running`, `phase`, `percent` and `error`. Concurrent operations receive HTTP 409.
+- Use the [v8 plugin route](#cpa-v8-management-routes) `/v8/management/plugin-routes/cpa-agy-relay/agy-relay/runtime`. `GET` reads local status. `POST` accepts a JSON object with a single `action` field set to `check`, `install`, `update`, `reinstall` or `rollback`. After HTTP 202, use `GET` to read `running`, `phase`, `percent` and `error`. Concurrent operations receive HTTP 409.
 
 ### Use the CPA proxy
 
@@ -231,7 +255,7 @@ Prefix failures log counts without prompt content. Failed streams also carry the
 
 Antigravity groups models (for example *Gemini Models* and *Claude and GPT models*) and gives every group a weekly limit and a 5-hour limit. With `limits_tracking` enabled, the plugin uses `agy usage --json` on agy 1.5.22 and later. On versions 1.1.11 through 1.5.21 it runs the built-in quota command `agy -p /usage --output-format json`. Both return the same quota report. The plugin exposes it in three places:
 
-- **Management API** — `GET /v0/management/agy-relay/limits` (requires the CLIProxyAPI management key; add `?refresh=1` to bypass the cache):
+- **Management API** — Call `GET /v8/management/plugin-routes/cpa-agy-relay/agy-relay/limits` with the [v8 management headers](#cpa-v8-management-routes). Add `?refresh=1` to bypass the cache. A successful response looks like this.
 
   ```json
   {
@@ -252,7 +276,7 @@ Antigravity groups models (for example *Gemini Models* and *Claude and GPT model
   ```
 
 - **Response headers** for the requested model's group when quota data is available include `X-AGY-Limit-Group`, `X-AGY-Limit-Weekly-Remaining`, `X-AGY-Limit-Weekly-Reset`, `X-AGY-Limit-5h-Remaining`, and `X-AGY-Limit-5h-Reset`. CLIProxyAPI forwards them to clients only when `requests.passthrough-headers: true` is set (`passthrough-headers: true` in legacy config files).
-- **CLIProxyAPI quota API** — the plugin implements the `quota_provider` capability (`quota.fetch`), so the host's `/v0/management/quota/*` and `/v0/management/plugins/cpa-agy-relay/quota` endpoints work for any auth record whose provider is `agy-relay` (they require an `auth_index`).
+- **CLIProxyAPI quota API** — To query one `agy-relay` credential through `quota.fetch`, send `GET /v8/management/plugins/cpa-agy-relay/quota?auth_index=<index>` with the CPA management key. This CPA endpoint requires no plugin generation header.
 
 Each `quota.fetch` requests a fresh report, including on page load. If the check fails, the CPA quota page shows an error. The AgyRelay accounts page labels any previous values with the last successful check time. In the plugin's management API, check `error` even on HTTP 200. On failure, `fetched_at` stays at the last success and expired windows have `remaining_fraction: null`. With no history, the limits endpoint returns HTTP 502.
 
@@ -443,7 +467,7 @@ The official CLI manages Google sign-in, account sessions, model access and upst
 
 ## Development
 
-The [build instructions](setup.md#build-from-source) use Go 1.23 or later, Make and a C compiler. Release builds cover Linux, macOS and Windows on amd64 and arm64. The plugin has been tested with CPA v8.0.72.
+The [build instructions](setup.md#build-from-source) use Go 1.23 or later, Make and a C compiler. Release builds cover Linux, macOS and Windows on amd64 and arm64. The accounts page has been tested with CPA v8.1.29 and v8.1.39 on Linux ARM64.
 
 ```bash
 make test

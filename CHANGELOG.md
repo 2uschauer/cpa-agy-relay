@@ -4,6 +4,7 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Use the v8 Management API for all accounts page requests. The page requires CPA v8.1.29 or later. After a plugin reload, it retries reads once and refreshes CLI status without repeating a write.
 - Manage the official CLI from the accounts page. Check for updates, install, reinstall or switch back to a verified local version. Checks and downloads honor `use_cpa_proxy`. Existing manual CLI paths stay in place.
 - Add a Docker data directory at `/agy-relay` for managed binaries, new account homes, the conversation signing key and model caches. The page reports mount issues. Existing CPA credential registrations and explicit account directories remain authoritative.
 - Add an opt-in `use_cpa_proxy` switch to plugin settings and the accounts page for server-side sign-in, model discovery, inference, quota checks and remote attachments. Changing the route retires active CLI processes.

@@ -8,7 +8,7 @@
 
 ## 快速开始
 
-需要支持动态库插件的 **CPA v8**。Docker 用户请先在 CPA 服务的 `volumes` 下追加 `- ./agy-relay:/agy-relay`，保留原有挂载并重建容器。[已有账号请先备份](docs/setup.zh-CN.md#docker)。
+账号页需要支持动态库插件的 **CPA v8.1.29 或更高版本**。Docker 用户请先在 CPA 服务的 `volumes` 下追加 `- ./agy-relay:/agy-relay`，保留原有挂载并重建容器。[已有账号请先备份](docs/setup.zh-CN.md#docker)。
 
 1. **安装插件**　打开 CPA 的 **插件 → 商店**，搜索并安装 **AgyRelay**（`cpa-agy-relay`）。
 2. **安装 CLI**　在 **插件 → 已安装** 中启用插件。勾选「记住密码」登录同站点的 CPA 面板，打开 **AgyRelay accounts → 安装 agy**。插件会下载并校验 [Google 官方 CLI](https://antigravity.google/product/antigravity-cli)。已有安装会优先使用，也可以在齿轮设置中指定 `binary_path`。

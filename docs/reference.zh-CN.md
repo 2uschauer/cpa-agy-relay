@@ -183,6 +183,30 @@ plugins:
 | `conv_debug_file` | 空 | 记录 ACP 会话指纹查找与保存过程的 JSONL 文件路径。日志含消息片段，建议只在短时排障时开启。 |
 | `accounts_dir` | 空 | 每个账号各占一个子目录。优先使用显式设置。否则新账号写入 `data_dir/accounts`，未设置数据目录的原生部署使用 `~/.agy-relay-accounts`。请放在 CPA 的 `auth-dir` 之外。详见[多账号管理](#多账号管理)。 |
 
+### CPA v8 管理接口
+
+账号页需要 **CPA v8.1.29 或更高版本**。页面先通过 `GET /v8/management/plugins` 查找 `cpa-agy-relay`，再请求 `/v8/management/plugin-routes/cpa-agy-relay/agy-relay/` 下的接口。每次调用都将 `runtime_generation` 放入 `X-CPA-Plugin-Generation` 请求头。如果 CPA 返回了 `artifact_sha256`，页面还会携带 `X-CPA-Plugin-SHA256`。CPA 在调用插件前会校验这些信息。
+
+| 方法 | 上述前缀下的路径 | 用途 |
+|---|---|---|
+| GET | `accounts` | 读取账号和各账号的额度。加 `?refresh=1` 立即刷新。 |
+| GET | `limits` | 读取额度。加 `?refresh=1` 立即刷新。 |
+| GET | `proxy` | 读取当前生效的代理状态。 |
+| GET、POST | `runtime` | 读取本地 CLI 状态或发起操作。 |
+
+脚本调用时，将 CPA 管理密钥放入环境变量 `CPA_MANAGEMENT_KEY`。下面用 `curl` 和 `jq` 读取 CLI 状态，示例携带必需的运行代次请求头。
+
+```bash
+base=http://127.0.0.1:8317/v8/management
+generation=$(curl -fsS -H "Authorization: Bearer $CPA_MANAGEMENT_KEY" "$base/plugins" |
+  jq -er '.plugins[] | select(.id == "cpa-agy-relay" and .effective_enabled and (.fused != true)) | .runtime_generation // empty') &&
+curl -fsS -H "Authorization: Bearer $CPA_MANAGEMENT_KEY" \
+  -H "X-CPA-Plugin-Generation: $generation" \
+  "$base/plugin-routes/cpa-agy-relay/agy-relay/runtime"
+```
+
+如果 CPA 返回 HTTP 409 且错误码为 `plugin_generation_mismatch` 或 `plugin_artifact_mismatch`，请重新获取插件列表。账号页会自动重试一次读取请求。对于 CLI 操作，页面会刷新状态，由你核对后决定是否再次提交。错误码 `busy` 表示已有其他 CLI 操作正在进行。
+
 ### 管理 CLI 版本
 
 打开 **AgyRelay accounts**，查看平台、来源、路径和已安装版本。打开页面只读取本地版本。若 `binary_path` 保留为 `agy`，插件会先查找 `PATH` 和常用安装目录，找不到时使用托管入口。手动安装的 CLI 只提供版本检查。原生部署未设置 `data_dir` 时，托管 CLI 位于 `~/.agy-relay/bin/agy`，原有账号、密钥和缓存的位置不变。
@@ -190,7 +214,7 @@ plugins:
 - **安装 agy** 从 Google 官方 HTTPS 发布清单下载当前版本，检查 SHA-512，在临时 HOME 中验证 `agy --version`。失败时原 CLI 继续可用。
 - **检查更新** 只获取版本信息。发现新版本后可选择在线更新。**重新安装** 会重新下载官方最新版。托管 CLI 使用 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，手动安装保留原更新方式。
 - **本地切回** 会再次校验上一个托管版本的文件和版本号，无需下载。回退只切换程序，无法撤销上游 CLI 对账号数据的更改。操作前请备份，并避开正在处理的请求和登录。
-- 管理 API 使用 `/v0/management/agy-relay/runtime`。`GET` 返回本地状态。`POST` 的 JSON 只接受 `action`，值可以为 `check`、`install`、`update`、`reinstall` 或 `rollback`。收到 HTTP 202 后，用 `GET` 查看 `running`、`phase`、`percent` 和 `error`。并发冲突返回 HTTP 409。
+- 使用 [v8 插件管理接口](#cpa-v8-管理接口) `/v8/management/plugin-routes/cpa-agy-relay/agy-relay/runtime`。`GET` 返回本地状态。`POST` 的 JSON 只接受 `action`，值可以为 `check`、`install`、`update`、`reinstall` 或 `rollback`。收到 HTTP 202 后，用 `GET` 查看 `running`、`phase`、`percent` 和 `error`。并发冲突返回 HTTP 409。
 
 ### 使用 CPA 代理
 
@@ -224,9 +248,9 @@ plugins:
 
 Antigravity 按模型分组跟踪额度，例如 *Gemini Models* 和 *Claude and GPT models*。每组可包含每周额度和 5 小时额度。启用 `limits_tracking` 后，可以从管理接口和模型请求的响应头查看额度。agy 1.5.22 及以上使用 `agy usage --json`，1.1.11 至 1.5.21 使用固定的内置命令 `agy -p /usage --output-format json`。两者返回相同格式的额度报告，聊天请求始终使用 ACP。
 
-- **管理 API**　携带 CPA 管理密钥请求 `GET /v0/management/agy-relay/limits`。加上 `?refresh=1` 可跳过缓存，立即查询。返回结构见下例。
+- **管理 API**　携带 [v8 管理请求头](#cpa-v8-管理接口) 调用 `GET /v8/management/plugin-routes/cpa-agy-relay/agy-relay/limits`。加上 `?refresh=1` 可跳过缓存，立即查询。返回结构见下例。
 - **模型请求的响应头**　`X-AGY-Limit-Group` 指明模型分组。`X-AGY-Limit-Weekly-Remaining`、`X-AGY-Limit-Weekly-Reset`、`X-AGY-Limit-5h-Remaining` 和 `X-AGY-Limit-5h-Reset` 提供剩余额度和重置时间。要让客户端收到这些头，需设置 `requests.passthrough-headers: true`，旧版配置使用顶层的 `passthrough-headers: true`。
-- **CPA 额度 API**　插件实现了 `quota_provider` 能力（`quota.fetch`）。CPA 的 `/v0/management/quota/*` 和 `/v0/management/plugins/cpa-agy-relay/quota` 可以通过 `auth_index` 查询指定 `agy-relay` 凭据的额度。
+- **CPA 额度 API**　携带 CPA 管理密钥调用 `GET /v8/management/plugins/cpa-agy-relay/quota?auth_index=<index>`，通过 `quota.fetch` 查询指定 `agy-relay` 凭据的额度。此 CPA 接口无需插件运行代次请求头。
 
 ```json
 {
@@ -456,7 +480,7 @@ AgyRelay 通过官方 CLI 的 ACP 接口发送请求。Google 登录、账号会
 
 ## 开发与测试
 
-源码构建需要 Go 1.23 或更高版本、Make 和 C 编译器。用 `make package` 可以在 `dist/` 下生成 ZIP 安装包和 SHA-256 校验文件。发布工作流覆盖 Linux、macOS、Windows 的 amd64 和 arm64，插件已在 CPA v8.0.72 上测试。
+源码构建需要 Go 1.23 或更高版本、Make 和 C 编译器。用 `make package` 可以在 `dist/` 下生成 ZIP 安装包和 SHA-256 校验文件。发布工作流覆盖 Linux、macOS、Windows 的 amd64 和 arm64，账号页已在 Linux ARM64 上通过 CPA v8.1.29 和 v8.1.39 测试。
 
 构建插件时，Go 会下载锁定版本的 JSON Schema 校验库。在仓库根目录运行以下命令即可验证本地构建。
 

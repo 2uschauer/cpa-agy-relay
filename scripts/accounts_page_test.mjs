@@ -10,6 +10,16 @@ const origin = 'http://localhost:8317';
 const host = new URL(origin).host;
 const userAgent = 'test-browser';
 const managementKey = 'fixture-management-key';
+const registry = '/v8/management/plugins';
+const route = '/v8/management/plugin-routes/cpa-agy-relay/agy-relay';
+const generation = 871234567890;
+const digest = 'a'.repeat(64);
+
+function pluginList(fields = {}) {
+  const plugin = {id:'cpa-agy-relay', registered:true, effective_enabled:true, fused:false,
+    runtime_generation:generation, artifact_sha256:digest, ...fields};
+  return {ok:true, json:async () => ({plugins:[{id:'other',runtime_generation:1}, plugin]})};
+}
 
 function rememberedLogin(version, apiBase) {
   const json = JSON.stringify({ state: { apiBase, managementKey, rememberPassword: true }, version: 0 });
@@ -66,40 +76,167 @@ function pageElements() {
   return { getElementById, makeEl };
 }
 
-async function accountsPageRequests(login) {
+function failure(status, error) {
+  return {ok:false, status, json:async () => ({error, message:'CPA rejected the request'})};
+}
+
+async function managementPage(respond, {login = rememberedLogin(2, origin), language = 'en'} = {}) {
   const requests = [];
-  const element = {
-    classList: { add() {}, toggle() {} },
-    addEventListener() {}, removeAttribute() {}, setAttribute() {}, replaceChildren() {}, append() {},
-  };
-  const window = { addEventListener() {} };
+  const {getElementById: get, makeEl} = pageElements();
+  const window = {addEventListener() {}};
   window.parent = window;
   runInNewContext(script, {
-    window, TextEncoder, TextDecoder, atob, URL,
-    document: { documentElement: {}, querySelectorAll: () => [], getElementById: () => element, createElement: () => element, createTextNode: (text) => text },
-    location: { host, origin }, navigator: { userAgent },
-    localStorage: { getItem: (key) => key === 'cli-proxy-auth' ? login : null },
-    fetch: async (url, { headers }) => {
-      requests.push({ url, authorization: headers.Authorization });
-      return { ok: true, json: async () => ({ accounts: [] }) };
+    window, TextEncoder, TextDecoder, atob, URL, setTimeout, clearTimeout,
+    document: {documentElement:{}, querySelectorAll:() => [], getElementById:get, createElement:() => makeEl()},
+    location: {host, origin}, navigator: {userAgent, language},
+    localStorage: {getItem:key => key === 'cli-proxy-auth' ? login : null},
+    fetch: async (url, req) => {
+      const {method, headers, body} = req;
+      requests.push({url, method, headers:{...headers}, body});
+      const response = respond?.(url, req);
+      if (response) return response;
+      if (url === registry) return pluginList();
+      const data = url.endsWith('/runtime') ? {source:'missing', installed:false, supported:true} :
+        url.endsWith('/proxy') ? {enabled:false, state:'disabled'} : {accounts:[]};
+      return {ok:true, json:async () => data};
     },
   });
   await new Promise(setImmediate);
-  return requests;
+  const click = async id => { await get(id).dispatch('click'); await new Promise(setImmediate); };
+  return {requests, get, click};
 }
 
 for (const version of [1, 2]) {
-  test(`reuses a same-origin CPAMC v${version} remembered login`, async () => {
-    assert.deepEqual(await accountsPageRequests(rememberedLogin(version, origin)), [
-      { url: '/v0/management/agy-relay/accounts', authorization: `Bearer ${managementKey}` },
-      { url: '/v0/management/agy-relay/proxy', authorization: `Bearer ${managementKey}` },
-      { url: '/v0/management/agy-relay/runtime', authorization: `Bearer ${managementKey}` },
+  test(`reuses a same-origin CPAMC v${version} remembered login for v8 discovery and scoped reads`, async () => {
+    const {requests} = await managementPage(null, {login:rememberedLogin(version, origin)});
+    const auth = {Authorization:`Bearer ${managementKey}`};
+    const scoped = {...auth, 'X-CPA-Plugin-Generation':String(generation), 'X-CPA-Plugin-SHA256':digest};
+    assert.deepEqual(requests.map(r => [r.method, r.url, r.headers]), [
+      ['GET', registry, auth],
+      ['GET', route + '/accounts', scoped],
+      ['GET', route + '/proxy', scoped],
+      ['GET', route + '/runtime', scoped],
     ]);
   });
 }
 
 test('does not send a remembered key for a different origin', async () => {
-  assert.deepEqual(await accountsPageRequests(rememberedLogin(2, 'http://127.0.0.1:8317')), []);
+  const {requests} = await managementPage(null, {login:rememberedLogin(2, 'http://127.0.0.1:8317')});
+  assert.deepEqual(requests, []);
+});
+
+test('an older CPA shows the upgrade requirement, then a refresh can discover v8 without a digest', async () => {
+  let upgraded = false;
+  const {requests, get, click} = await managementPage(url => {
+    if (url === registry) return pluginList({runtime_generation:upgraded ? 17 : undefined, artifact_sha256:undefined});
+  }, {language:'zh-CN'});
+  assert.deepEqual(requests.map(r => r.url), [registry]);
+  assert.match(get('message').textContent, /v8\.1\.29/);
+  assert.equal(get('addBtn').disabled, true);
+  assert.equal(get('runtimePanel').classList.contains('hidden'), true);
+  upgraded = true;
+  await click('refreshBtn');
+  assert.deepEqual(requests.slice(1).map(r => r.url), [
+    registry, route + '/accounts?refresh=1', route + '/proxy', route + '/runtime',
+  ]);
+  for (const {headers} of requests.slice(2)) {
+    assert.equal(headers['X-CPA-Plugin-Generation'], '17');
+    assert.equal(headers['X-CPA-Plugin-SHA256'], undefined);
+  }
+  assert.equal(get('message').textContent, '');
+  assert.equal(get('runtimePanel').classList.contains('hidden'), false);
+});
+
+test('failed discovery never sends a request to an unverified plugin', async () => {
+  for (const response of [
+    pluginList({id:'another'}), pluginList({fused:true}), pluginList({effective_enabled:false}),
+    pluginList({runtime_generation:0}), pluginList({runtime_generation:Number.MAX_SAFE_INTEGER + 1}),
+    pluginList({artifact_sha256:'corrupt'}), failure(500, 'plugin_discovery_failed'),
+  ]) {
+    const {requests, get} = await managementPage(() => response);
+    assert.deepEqual(requests.map(r => r.url), [registry]);
+    assert.ok(get('message').textContent);
+  }
+  const denied = await managementPage(() => failure(401, 'missing credentials'));
+  assert.deepEqual(denied.requests.map(r => r.url), [registry]);
+  assert.equal(denied.get('accessNote').classList.contains('hidden'), false);
+  assert.equal(denied.get('refreshBtn').disabled, true);
+});
+
+test('concurrent stale reads share a single rediscovery and use the new identity', async () => {
+  let count = 0;
+  const {requests, get} = await managementPage((url, req) => {
+    if (url === registry) return ++count === 1 ? pluginList() : pluginList({runtime_generation:27, artifact_sha256:'b'.repeat(64)});
+    if (req.headers['X-CPA-Plugin-Generation'] === String(generation)) return failure(409, 'plugin_generation_mismatch');
+  });
+  assert.equal(count, 2);
+  const reads = requests.filter(r => r.url !== registry);
+  assert.equal(reads.length, 6);
+  for (const path of ['/accounts','/proxy','/runtime']) {
+    const pair = reads.filter(r => r.url === route + path);
+    assert.deepEqual(pair.map(r => r.headers['X-CPA-Plugin-Generation']), [String(generation), '27']);
+    assert.deepEqual(pair.map(r => r.headers['X-CPA-Plugin-SHA256']), [digest, 'b'.repeat(64)]);
+  }
+  assert.equal(get('message').textContent, '');
+});
+
+test('a second identity conflict stops the read without dropping the refresh query', async () => {
+  const {requests, click, get} = await managementPage(url => {
+    if (url.includes('?refresh=1')) return failure(409, 'plugin_artifact_mismatch');
+  });
+  await click('refreshBtn');
+  const refresh = route + '/accounts?refresh=1';
+  assert.deepEqual(requests.slice(4).map(r => r.url), [refresh, registry, refresh]);
+  assert.match(get('message').textContent, /changed/);
+});
+
+test('a stale runtime write refreshes status, and only a new click can send another POST', async () => {
+  let current = 1;
+  const {requests, click, get} = await managementPage((url, req) => {
+    if (url === registry) return pluginList({runtime_generation:current});
+    if (req.method === 'POST') {
+      current++;
+      return failure(409, 'plugin_artifact_mismatch');
+    }
+  });
+  await click('runtimeInstall');
+  const runtime = route + '/runtime';
+  assert.deepEqual(requests.slice(4).map(r => [r.method,r.url]), [['POST',runtime],['GET',registry],['GET',runtime]]);
+  assert.equal(requests[4].body, '{"action":"install"}');
+  assert.equal(requests[4].headers['X-CPA-Plugin-Generation'], '1');
+  assert.equal(requests[6].headers['X-CPA-Plugin-Generation'], '2');
+  assert.match(get('message').textContent, /changed/);
+  await click('runtimeInstall');
+  assert.deepEqual(requests.filter(r => r.method === 'POST').map(r => r.headers['X-CPA-Plugin-Generation']), ['1','2']);
+});
+
+test('refreshing accounts cannot authorize a CLI action against a different plugin instance', async () => {
+  let current = 1;
+  const {requests, click, get} = await managementPage((url, req) => {
+    if (url === registry) return pluginList({runtime_generation:current});
+    if (req.headers['X-CPA-Plugin-Generation'] !== String(current)) return failure(409, 'plugin_generation_mismatch');
+  });
+  current = 2;
+  await click('refreshBtn');
+  await click('runtimeInstall');
+  assert.equal(requests.some(r => r.method === 'POST'), false);
+  assert.equal(requests.at(-1).url, route + '/runtime');
+  assert.match(get('message').textContent, /changed/);
+  await click('runtimeInstall');
+  const posts = requests.filter(r => r.method === 'POST');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].headers['X-CPA-Plugin-Generation'], '2');
+  assert.equal(get('message').textContent, '');
+});
+
+test('an ordinary CLI busy response only rechecks runtime status', async () => {
+  const {requests, click} = await managementPage((url, req) => {
+    if (req.method === 'POST') return {ok:false, status:409, json:async () => ({error:'busy'})};
+  });
+  await click('runtimeInstall');
+  assert.deepEqual(requests.slice(4).map(r => [r.method,r.url]), [
+    ['POST',route + '/runtime'], ['GET',route + '/runtime'],
+  ]);
 });
 
 test('a stalled quota query cannot block the proxy switch or overwrite a newer route', async () => {
@@ -116,6 +253,7 @@ test('a stalled quota query cannot block the proxy switch or overwrite a newer r
     location: {host, origin}, navigator: {language:'en-US', userAgent},
     localStorage: {getItem: key => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null},
     fetch: async (path, req) => {
+      if (path === registry) return pluginList();
       if (path.endsWith('/proxy')) return ok(current);
       if (path.endsWith('/runtime')) return ok({source:'system', installed:true});
       if (path.endsWith('/accounts')) {
@@ -154,11 +292,12 @@ test('CPA proxy switch saves only the flag and waits for the running plugin', as
     location: {host, origin}, navigator: {language:'zh-CN', userAgent},
     localStorage: {getItem: key => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null},
     fetch: async (path, req) => {
+      if (path === registry) return pluginList();
       assert.equal(req.headers.Authorization, 'Bearer ' + managementKey);
       const ok = data => ({ok:true, json:async () => data});
-      if (path.startsWith('/v0/management/agy-relay/accounts')) return ok({accounts:[],proxy:current});
+      if (path.startsWith(route + '/accounts')) return ok({accounts:[],proxy:current});
       if (path.endsWith('/runtime')) return ok({source:'system', installed:true});
-      if (path === '/v0/management/agy-relay/proxy') {
+      if (path === route + '/proxy') {
         if (pending) {
           const old = current;
           current = pending;
@@ -169,6 +308,8 @@ test('CPA proxy switch saves only the flag and waits for the running plugin', as
       }
       assert.equal(path, '/v8/management/config/plugins/configs/cpa-agy-relay/use_cpa_proxy');
       assert.equal(req.method, 'PUT');
+      assert.equal(req.headers['X-CPA-Plugin-Generation'], undefined);
+      assert.equal(req.headers['X-CPA-Plugin-SHA256'], undefined);
       assert.equal(req.headers['Content-Type'], 'application/json');
       writes.push(req.body);
       if (fail) return {ok:false,status:409,json:async()=>({error:'conflict'})};
@@ -230,6 +371,7 @@ test('quota cards label history, expire open windows and recover on manual refre
     clearTimeout() { onExpiry = null; },
     fetch: async path => {
       requests.push(path);
+      if (path === registry) return pluginList();
       if (failRequest) throw new Error('offline');
       return { ok: true, json: async () => ({ accounts: [structuredClone(account)], tracking: true }) };
     },
@@ -242,7 +384,7 @@ test('quota cards label history, expire open windows and recover on manual refre
   const refresh = async () => {
     await getElementById('refreshBtn').dispatch('click');
     await new Promise(setImmediate);
-    assert.equal(requests.at(-1), '/v0/management/agy-relay/accounts?refresh=1');
+    assert.equal(requests.at(-1), route + '/accounts?refresh=1');
   };
   const lastSuccess = new Date(checked).toLocaleString('zh-CN');
   assert.match(textOf(card()), /额度刷新失败.*上次成功查询/);
@@ -253,7 +395,7 @@ test('quota cards label history, expire open windows and recover on manual refre
   onExpiry.fn();
   assert.match(textOf(card()), /5 小时.*已过期，额度未知.*64%/);
   assert.doesNotMatch(textOf(card()), /2%/);
-  assert.deepEqual(requests, ['/v0/management/agy-relay/accounts', '/v0/management/agy-relay/proxy', '/v0/management/agy-relay/runtime']);
+  assert.deepEqual(requests, [registry, route + '/accounts', route + '/proxy', route + '/runtime']);
   const toggle = getElementById('privacyToggle');
   toggle.checked = true;
   await toggle.dispatch('change');
@@ -292,7 +434,8 @@ test('shows and copies the raw sign-in URL and clears it on cancel', async () =>
     },
     localStorage: { getItem: (key) => (key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null) },
     fetch: async (url) => {
-      if (url === '/v0/management/agy-relay/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
+      if (url === registry) return pluginList();
+      if (url === route + '/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
       if (url === '/v8/management/oauth/auth-url?provider=agy-relay') {
         return { ok: true, json: async () => ({ url: signInUrl, state: 'st-1' }) };
       }
@@ -344,7 +487,8 @@ test('ignores stale copy completion after cancel and restart', async () => {
     },
     localStorage: { getItem: (key) => (key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null) },
     fetch: async (url) => {
-      if (url === '/v0/management/agy-relay/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
+      if (url === registry) return pluginList();
+      if (url === route + '/accounts') return { ok: true, json: async () => ({ accounts: [] }) };
       if (url === '/v8/management/oauth/auth-url?provider=agy-relay') {
         const nextUrl = urls[loginCall];
         loginCall += 1;
@@ -396,6 +540,7 @@ test('tracks the panel language while an OAuth form is open', async () => {
     localStorage: { getItem: key => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null },
     fetch: async path => {
       requests.push(path);
+      if (path === registry) return pluginList();
       const data = path.endsWith('/accounts') ? { accounts: [] } : { url, state: 'st-1' };
       return { ok: true, json: async () => data };
     },
@@ -418,7 +563,7 @@ test('tracks the panel language while an OAuth form is open', async () => {
     assert.equal(code.value, 'partly-entered-code');
     assert.equal(getElementById('loginUrlInput').value, url);
   }
-  assert.deepEqual(requests, ['/v0/management/agy-relay/accounts', '/v0/management/agy-relay/proxy', '/v0/management/agy-relay/runtime', '/v8/management/oauth/auth-url?provider=agy-relay']);
+  assert.deepEqual(requests, [registry, route + '/accounts', route + '/proxy', route + '/runtime', '/v8/management/oauth/auth-url?provider=agy-relay']);
 });
 
 async function runtimePage(initial, proxy = {enabled: false, state: 'disabled'}) {
@@ -436,10 +581,13 @@ async function runtimePage(initial, proxy = {enabled: false, state: 'disabled'})
     location: {host, origin}, navigator: {language:'zh-CN', userAgent, clipboard:{writeText: async value => copied.push(value)}},
     localStorage: {getItem: key => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null},
     fetch: async (path, req) => {
+      if (path === registry) return pluginList();
       assert.equal(req.headers.Authorization, 'Bearer ' + managementKey);
       if (path.endsWith('/proxy')) return response(proxy);
       if (path.endsWith('/accounts')) return response({accounts:[],proxy});
-      assert.equal(path,'/v0/management/agy-relay/runtime');
+      assert.equal(path, route + '/runtime');
+      assert.equal(req.headers['X-CPA-Plugin-Generation'], String(generation));
+      assert.equal(req.headers['X-CPA-Plugin-SHA256'], digest);
       if (req.method === 'POST') {
         const body = JSON.parse(req.body);
         assert.deepEqual(Object.keys(body), ['action']);

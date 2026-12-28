@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Reference](reference.md) · [简体中文](setup.zh-CN.md)
 
-Use CPA v8 with dynamic plugin support. The Linux `no-plugin` build cannot load AgyRelay. For containers, set up [Docker storage](#docker) first. The accounts page can install the [official Antigravity CLI](https://antigravity.google/product/antigravity-cli) on AMD64 and ARM64 Linux with glibc and on macOS. The screenshots show the Chinese interface.
+Use CPA v8.1.29 or later with dynamic plugin support. Earlier versions lack the v8 routes used by the accounts page. The Linux `no-plugin` build cannot load AgyRelay. For containers, set up [Docker storage](#docker) first. The accounts page can install the [official Antigravity CLI](https://antigravity.google/product/antigravity-cli) on AMD64 and ARM64 Linux with glibc and on macOS. The screenshots show the Chinese interface.
 
 ## 1. Install the plugin
 

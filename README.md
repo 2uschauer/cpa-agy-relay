@@ -10,6 +10,8 @@ The official `agy` CLI handles Google sign-in. You can add multiple accounts and
 
 The accounts page requires **CPA v8.1.29 or later** with dynamic plugin support. For Docker, append `- ./agy-relay:/agy-relay` to the CPA service’s `volumes` and recreate the container. Keep existing mounts and [back up any existing accounts first](docs/setup.md#docker).
 
+The standard package supports native ABIs v1 and v2. CPA selects the entry point at load time. The accounts page shows the active ABI next to the CLI details. [Compatibility and rollback](docs/reference.md#plugin-abi-and-rollback)
+
 1. **Install the plugin.** Open **Plugins → Store** in CPA, search for **AgyRelay** (`cpa-agy-relay`) and install it.
 2. **Install the CLI.** Enable AgyRelay under **Plugins → Installed**. Sign in to CPA with **Remember password** enabled. On the same site, use **AgyRelay accounts → Install agy** to download and verify the [official CLI](https://antigravity.google/product/antigravity-cli). AgyRelay reuses existing installations. You can specify `binary_path` in the gear menu.
 3. **Sign in with Google.** Open **AgyRelay accounts → Add account**, sign in with Google and paste the authorization code.

@@ -4,8 +4,6 @@ package agy
 import (
 	"net/http"
 	"time"
-
-	"github.com/longafterx/cpa-agy-relay/internal/process"
 )
 
 var Version = "0.1.0-dev"
@@ -70,20 +68,4 @@ type StreamOutput struct {
 	EmitWithUsage  func(streamID string, payload []byte, usage []UsageMeasurement) error
 	Close          func(streamID string, err error)
 	CloseWithUsage func(streamID string, err error, usage []UsageMeasurement)
-}
-
-// Shutdown releases processes on the native ABI shutdown callback.
-func Shutdown() {
-	runtimeOps.stop()
-	invalidateLimits()
-	process.Children.KillAll()
-	closeAllACP()
-}
-
-// Retire prevents new ACP work and stops running and starting ACP residents during hot reload.
-func Retire() {
-	runtimeOps.stop()
-	invalidateLimits()
-	process.Children.KillAll()
-	retireAllACP()
 }

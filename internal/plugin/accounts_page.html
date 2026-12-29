@@ -292,6 +292,7 @@
     'The official release manifest could not be verified.': '官方发布清单无效，已停止安装。',
     'SHA-512 verification failed. The active CLI was left unchanged.': 'SHA-512 校验失败，当前 CLI 保持不变。',
     'The package is invalid or exceeds the size limit.': '安装包格式不正确或超过大小限制。',
+    'Plugin ABI v{abi} · Schema {schema}': '插件 ABI v{abi} · Schema {schema}',
     'Could not verify the CLI version. Check the architecture, glibc and execution permissions.': 'CLI 版本验证失败。请检查架构、glibc 和执行权限。',
     'Check free space, write access and hard link support on the volume.': '请检查可用空间、写入权限，以及数据卷是否支持硬链接。',
     'The installation has changed. Recheck before continuing.': '安装状态发生变化。请重新检测后再操作。',
@@ -684,7 +685,10 @@
     $('cliVersion').textContent = info.version ? 'v' + info.version : !cli ? '' :
       t(info.installed ? 'Version unavailable' : 'Not installed');
     $('cliVersion').className = 'proxy-status ' + (info.version ? 'configured' : 'missing');
-    $('runtimeMeta').textContent = [platform, info.arch?.toUpperCase(), t(source || ''), latest].filter(Boolean).join(' · ');
+    const protocol = Number.isSafeInteger(info.plugin_abi) && info.plugin_abi > 0 &&
+      Number.isSafeInteger(info.plugin_schema) && info.plugin_schema > 0
+      ? t('Plugin ABI v{abi} · Schema {schema}', {abi:info.plugin_abi, schema:info.plugin_schema}) : '';
+    $('runtimeMeta').textContent = [platform, info.arch?.toUpperCase(), t(source || ''), latest, protocol].filter(Boolean).join(' · ');
     $('runtimePath').textContent = visiblePath(info.path);
     const warning = mountReasons[info.mount];
     const locked = ['readonly', 'noexec'].includes(info.mount);

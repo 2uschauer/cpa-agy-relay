@@ -2,7 +2,7 @@
 
 [中文首页](../README.zh-CN.md) · [使用参考](reference.zh-CN.md) · [English](setup.md)
 
-请使用支持动态库插件的 CPA v8.1.29 或更高版本。更早的版本缺少账号页所需的 v8 插件管理路由。Linux 的 `no-plugin` 构建无法加载插件。Docker 用户请先配置[容器挂载](#docker)。Linux（glibc）和 macOS 的 AMD64、ARM64 环境可在账号页安装[官方 Antigravity CLI](https://antigravity.google/product/antigravity-cli)。
+请使用支持动态库插件的 CPA v8.1.29 或更高版本。CPA v8.1.28 缺少账号页所需的插件运行代次。Linux 的 `no-plugin` 构建无法加载插件。Docker 用户请先配置[容器挂载](#docker)。Linux（glibc）和 macOS 的 AMD64、ARM64 环境可在账号页安装[官方 Antigravity CLI](https://antigravity.google/product/antigravity-cli)。
 
 ## 1. 安装插件
 
@@ -83,13 +83,15 @@ plugins:
 
 ## 从源码构建
 
-准备 Go 1.23 或更高版本、Make 和 C 编译器。以下命令为当前平台构建插件，在 `dist/` 生成 ZIP 安装包和 SHA-256 校验文件。
+准备 Go 1.26.10 或更高版本、Make 和 C 编译器。以下命令为当前平台构建插件，在 `dist/` 生成 ZIP 安装包和 SHA-256 校验文件。
 
 ```sh
 git clone https://github.com/longafterx/cpa-agy-relay.git
 cd cpa-agy-relay
 make package
 ```
+
+默认的 `make package` 生成同时支持 v1 和 v2 的动态库。如需提前准备回退包，在同一份源码上运行 `make package ABI=v1`。纯 v1 包和校验文件写入 `dist/v1/`，文件名以 `_v1.zip` 结尾。两个包内的动态库同名，备用包请保存在插件目录之外。详见[插件协议与回退](reference.zh-CN.md#插件协议与回退)。
 
 构建指定版本时，先切换到对应标签，再传入去掉 `v` 前缀的版本号。例如，依次执行 `git switch --detach v0.12.0` 和 `make package VERSION=0.12.0`。
 

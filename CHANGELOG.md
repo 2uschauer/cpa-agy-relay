@@ -4,6 +4,10 @@ All notable changes to this project will be documented here.
 
 ## [Unreleased]
 
+- Export both CPA native plugin ABIs in the standard library. CPA selects v2 when available and older hosts use v1. Both report Schema 6 and show the selected ABI on the accounts page.
+- Resume the original instance after a failed hot replacement, including when its idle ACP residents have already stopped. Build a standalone v1 fallback with `make package ABI=v1`.
+- Build with Go 1.26.10 or later and the official CLIProxyAPI v8.1.39 plugin SDK.
+- Isolate native calls between Go runtimes on Intel macOS to prevent host crashes during plugin loading and streaming.
 - Use the v8 Management API for all accounts page requests. The page requires CPA v8.1.29 or later. After a plugin reload, it retries reads once and refreshes CLI status without repeating a write.
 - Manage the official CLI from the accounts page. Check for updates, install, reinstall or switch back to a verified local version. Checks and downloads honor `use_cpa_proxy`. Existing manual CLI paths stay in place.
 - Add a Docker data directory at `/agy-relay` for managed binaries, new account homes, the conversation signing key and model caches. The page reports mount issues. Existing CPA credential registrations and explicit account directories remain authoritative.

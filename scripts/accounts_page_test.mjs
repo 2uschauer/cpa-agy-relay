@@ -681,3 +681,15 @@ test('manual installs are read-only and an unhealthy mount prevents switching', 
   assert.match(get('runtimeFeedback').textContent,/SHA-512/);
   assert.equal(get('runtimeUpdate').disabled,false);
 });
+
+test('runtime shows the loaded plugin ABI and schema, then clears stale diagnostics', async () => {
+  const {get, state, click, actions} = await runtimePage({plugin_abi:1, plugin_schema:6});
+  assert.match(get('runtimeMeta').textContent, /插件 ABI v1 · Schema 6/);
+  state.plugin_abi = 2;
+  await click('runtimeRefresh');
+  assert.match(get('runtimeMeta').textContent, /插件 ABI v2 · Schema 6/);
+  delete state.plugin_schema;
+  await click('runtimeRefresh');
+  assert.doesNotMatch(get('runtimeMeta').textContent, /ABI|Schema|undefined/);
+  assert.deepEqual(actions, []);
+});

@@ -190,6 +190,22 @@ All fields below belong under `plugins.configs.cpa-agy-relay`. You can omit fiel
 | `conv_debug_file` | empty | Optional JSONL log file path for troubleshooting ACP session lookup/store fingerprints (contains message excerpts; enable only during short debugging sessions). |
 | `accounts_dir` | empty | Holds one agy home per account. An explicit value takes precedence. New panel logins use `data_dir/accounts` or `~/.agy-relay-accounts` on a native host without a data directory. Keep this directory outside CPA's `auth-dir`. See [Multiple accounts](#multiple-accounts). |
 
+### Plugin ABI and rollback
+
+The default library exports `cliproxy_plugin_init` and `cliproxy_plugin_init_v2`. CPA selects the entry point when it loads the file. AgyRelay needs no version query, account migration, proxy change or new sign-in.
+
+| CPA | Native ABI with the standard package | Accounts page |
+|---|---|---|
+| v8.1.28 | v1 | Prompts for a CPA upgrade |
+| v8.1.29 | v1 | Uses v8 management routes |
+| v2-capable loaders starting at v8.1.30 | Prefer v2 | Uses the same v8 routes |
+
+On Windows, use CPA v8.1.31 or later for the native bridge fix. Custom builds depend on their loader. The accounts page shows the active ABI next to the CLI details. The authenticated `GET runtime` response includes `plugin_abi` and `plugin_schema`. Both entry points register Schema 6. The management API version is independent of the native ABI.
+
+CPA looks for v1 only if it cannot find the v2 entry point. Failed v2 initialization or registration stops that load. The plugin never replays a sign-in, model request or tool call on another ABI. After a failed hot replacement CPA may reconfigure the previous instance in memory. Move the rejected file out of the plugin directory so CPA will not pick it again.
+
+**Roll back to v1** by draining requests and verifying the [fallback ZIP](setup.md#build-from-source) against its SHA-256 file. Stop that CPA node and replace the current library with the matching standalone v1 build. Keep the config, `auth-dir` and `/agy-relay` intact. Keep backup libraries outside the plugin directory. After restarting CPA, refresh the accounts page, check for `ABI v1 · Schema 6` and verify a normal request followed by a streaming continuation. Saving settings after overwriting the same path can leave the old library in memory.
+
 ### CPA v8 management routes
 
 The accounts page requires **CPA v8.1.29 or later**. It reads `GET /v8/management/plugins` and selects `cpa-agy-relay`. Every request under `/v8/management/plugin-routes/cpa-agy-relay/agy-relay/` carries `X-CPA-Plugin-Generation` from `runtime_generation`. When CPA supplies `artifact_sha256`, the page also sends `X-CPA-Plugin-SHA256`. CPA checks both values before invoking the plugin.
@@ -467,14 +483,15 @@ The official CLI manages Google sign-in, account sessions, model access and upst
 
 ## Development
 
-The [build instructions](setup.md#build-from-source) use Go 1.23 or later, Make and a C compiler. Release builds cover Linux, macOS and Windows on amd64 and arm64. The accounts page has been tested with CPA v8.1.29 and v8.1.39 on Linux ARM64.
+The [build instructions](setup.md#build-from-source) use Go 1.26.10 or later, Make and a C compiler. Release builds cover Linux, macOS and Windows on amd64 and arm64. The accounts page has been tested with CPA v8.1.29 and v8.1.39 on Linux ARM64.
 
 ```bash
 make test
 make smoke
+make smoke ABI=v1
 ```
 
-Go downloads the pinned JSON Schema validator during the build. `make smoke` builds the library and checks the CPA plugin ABI. Run `node --test scripts/accounts_page_test.mjs` to check the accounts page and language switching.
+Go downloads the pinned CPA v8.1.39 SDK, Protobuf and JSON Schema validator during the build. On Linux and macOS, `make smoke` loads each entry point in a separate process. `make smoke ABI=v1` verifies the standalone v1 fallback. Run `node --test scripts/accounts_page_test.mjs` to check the accounts page and language switching.
 
 ## Contributing
 

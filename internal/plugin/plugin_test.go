@@ -11,6 +11,7 @@ import (
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
 	"github.com/longafterx/cpa-agy-relay/internal/cliinstall"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 )
 
 func TestAccountsDirWarning(t *testing.T) {
@@ -57,13 +58,13 @@ func TestAccountsDirWarning(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			agy.SetAuthDir("")
 			logs.Reset()
-			call(t, methodPluginRegister, lifecycleRequest{ConfigYAML: []byte("accounts_dir: " + tt.accounts)})
+			call(t, pluginabi.MethodPluginRegister, lifecycleRequest{ConfigYAML: []byte("accounts_dir: " + tt.accounts)})
 			if strings.Contains(logs.String(), "accounts_dir") {
 				t.Fatalf("warned before CPA reported auth-dir: %s", logs.String())
 			}
 			req := authParseRequest{Host: hostConfigSummary{AuthDir: tt.hostDir}}
-			call(t, methodAuthParse, req)
-			call(t, methodAuthParse, req)
+			call(t, pluginabi.MethodAuthParse, req)
+			call(t, pluginabi.MethodAuthParse, req)
 			if got := strings.Count(logs.String(), "WARN"); got != tt.warnings {
 				t.Fatalf("want %d directory warnings, got %q", tt.warnings, logs.String())
 			}
@@ -73,11 +74,11 @@ func TestAccountsDirWarning(t *testing.T) {
 	t.Run("reconfigure after host reports auth-dir", func(t *testing.T) {
 		agy.SetAuthDir("")
 		logs.Reset()
-		call(t, methodPluginRegister, lifecycleRequest{})
-		call(t, methodAuthParse, authParseRequest{Host: hostConfigSummary{AuthDir: auth}})
+		call(t, pluginabi.MethodPluginRegister, lifecycleRequest{})
+		call(t, pluginabi.MethodAuthParse, authParseRequest{Host: hostConfigSummary{AuthDir: auth}})
 		cfg := lifecycleRequest{ConfigYAML: []byte("accounts_dir: ~/auth/accounts")}
-		call(t, methodPluginReconfigure, cfg)
-		call(t, methodPluginReconfigure, cfg)
+		call(t, pluginabi.MethodPluginReconfigure, cfg)
+		call(t, pluginabi.MethodPluginReconfigure, cfg)
 		if got := logs.String(); strings.Count(got, "WARN") != 1 || !strings.Contains(got, "accounts_dir") || !strings.Contains(got, "auth-dir") {
 			t.Fatalf("expected one warning naming both settings, got %q", got)
 		}
@@ -89,7 +90,7 @@ func TestAccountsDirWarning(t *testing.T) {
 		accountHome := filepath.Join(auth, "accounts", "work")
 		signInAccount(t, accountHome, "work@example.com")
 		cfg := lifecycleRequest{ConfigYAML: []byte("auth-dir: ~/auth\naccounts_dir: ~/auth/accounts")}
-		call(t, methodPluginRegister, cfg)
+		call(t, pluginabi.MethodPluginRegister, cfg)
 		if !strings.Contains(logs.String(), "WARN") {
 			t.Fatalf("expected a warning on registration, got %q", logs.String())
 		}
@@ -189,7 +190,7 @@ func TestRegistrationUsesPerAuthModels(t *testing.T) {
 }
 
 func TestModelRouteAnswersNotHandled(t *testing.T) {
-	raw, err := handleMethod(methodModelRoute, []byte(`{"RequestedModel":"agy-relay/x"}`), nil)
+	raw, err := handleMethod(pluginabi.MethodModelRoute, []byte(`{"RequestedModel":"agy-relay/x"}`), nil)
 	if err != nil || strings.Contains(string(raw), `"Handled":true`) {
 		t.Fatalf("unexpected route answer %s, %v", raw, err)
 	}

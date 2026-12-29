@@ -160,6 +160,10 @@ def main() -> int:
         root = pathlib.Path(tmp)
         os.environ.update(HOME=tmp, USERPROFILE=tmp, XDG_CONFIG_HOME=tmp, APPDATA=tmp)
         lib = ctypes.CDLL(str(path))
+        expected_abi = os.environ.get("EXPECTED_ABI")
+        if expected_abi:
+            assert expected_abi in ("dual", "v1")
+            assert hasattr(lib, "cliproxy_plugin_init_v2") == (expected_abi == "dual"), expected_abi
         lib.cliproxy_plugin_init.argtypes = [ctypes.c_void_p, ctypes.POINTER(PluginAPI)]
         lib.cliproxy_plugin_init.restype = ctypes.c_int
 
@@ -182,6 +186,10 @@ def main() -> int:
         rc = lib.cliproxy_plugin_init(ctypes.byref(host), ctypes.byref(api))
         if rc != 0 or api.abi_version != 1:
             raise RuntimeError(f"plugin init failed: rc={rc}, abi={api.abi_version}")
+
+        # A second init of the same mapped image must not steal active callbacks.
+        other = PluginAPI()
+        assert lib.cliproxy_plugin_init(ctypes.byref(host), ctypes.byref(other)) != 0
 
         def call(method: str, payload: dict) -> tuple[int, dict]:
             raw = json.dumps(payload).encode()
@@ -206,6 +214,7 @@ def main() -> int:
         if rc != 0 or not registration.get("ok"):
             raise RuntimeError(f"registration failed: {registration}")
         result = registration["result"]
+        assert result["schema_version"] == 6
         expected_version = os.environ.get("EXPECTED_PLUGIN_VERSION")
         if expected_version is not None:
             actual_version = result["metadata"]["Version"]
@@ -520,6 +529,7 @@ def main() -> int:
         rc, runtime = call("management.handle", {"Method": "GET", "Path": runtime_path})
         assert rc == 0 and runtime["result"]["StatusCode"] == 200
         status = json.loads(base64.b64decode(runtime["result"]["Body"]))
+        assert status["plugin_abi"] == 1 and status["plugin_schema"] == 6, status
         assert status["data_dir"] == str(data_dir) and status["source"] == "configured", status
         assert status["version"] == "1.5.23" and not status["running"], status
         for body, expected in [({"action": "install"}, 409), ({"action": "check", "url": "http://example.invalid"}, 400)]:
@@ -547,8 +557,15 @@ def main() -> int:
         if rc != 0 or not quota.get("ok") or not quota["result"]["groups"]:
             raise RuntimeError(f"quota.fetch did not recover on retry: {quota}")
 
+        rc, _ = call("plugin.quiesce", {})
+        assert rc == 0
+        rc, _ = call("plugin.reconfigure", {"config_yaml": base64.b64encode(config).decode(), "schema_version": 6})
+        assert rc == 0
+        run_stream("after-reconfigure", response_request)
+        rc, _ = call("plugin.shutdown", {})
+        assert rc == 0
         api.shutdown()
-    print(f"ABI smoke test passed: {result['metadata']['Name']} ({', '.join(model_ids)})")
+    print(f"ABI v1 smoke test passed: {result['metadata']['Name']} ({', '.join(model_ids)})")
     return 0
 
 

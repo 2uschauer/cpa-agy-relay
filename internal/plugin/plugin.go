@@ -4,12 +4,10 @@ package plugin
 import (
 	_ "embed"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"time"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 const (
@@ -22,63 +20,6 @@ var logoSVG []byte
 
 var logoDataURL = "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(logoSVG)
 
-const (
-	methodPluginRegister        = "plugin.register"
-	methodPluginReconfigure     = "plugin.reconfigure"
-	methodModelRegister         = "model.register"
-	methodModelStatic           = "model.static"
-	methodModelForAuth          = "model.for_auth"
-	methodModelRoute            = "model.route"
-	methodSchedulerPick         = "scheduler.pick"
-	methodInterceptBefore       = "request.intercept_before"
-	methodInterceptAfter        = "request.intercept_after"
-	methodExecutorIdentifier    = "executor.identifier"
-	methodExecutorExecute       = "executor.execute"
-	methodExecutorExecuteStream = "executor.execute_stream"
-	methodExecutorCountTokens   = "executor.count_tokens"
-	methodExecutorHTTPRequest   = "executor.http_request"
-	methodManagementRegister    = "management.register"
-	methodManagementHandle      = "management.handle"
-	methodQuotaIdentifier       = "quota.identifier"
-	methodQuotaDescribe         = "quota.describe"
-	methodQuotaFetch            = "quota.fetch"
-	methodQuotaReset            = "quota.reset"
-	methodAuthIdentifier        = "auth.identifier"
-	methodAuthParse             = "auth.parse"
-	methodAuthLoginStart        = "auth.login.start"
-	methodAuthLoginPoll         = "auth.login.poll"
-	methodAuthRefresh           = "auth.refresh"
-	methodHostStreamEmit        = "host.stream.emit"
-	methodHostStreamClose       = "host.stream.close"
-	methodPluginQuiesce         = "plugin.quiesce"
-	methodPluginShutdown        = "plugin.shutdown"
-)
-
-type envelope struct {
-	OK     bool            `json:"ok"`
-	Result json.RawMessage `json:"result,omitempty"`
-	Error  *envelopeError  `json:"error,omitempty"`
-}
-
-type envelopeError struct {
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	Retryable  bool   `json:"retryable,omitempty"`
-	HTTPStatus int    `json:"http_status,omitempty"`
-	// RetryAfterSeconds feeds CLIProxyAPI's cooldown and the client Retry-After header.
-	RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
-}
-
-func errorDetail(e *agy.Error) *envelopeError {
-	return &envelopeError{
-		Code:              e.Code,
-		Message:           e.Message,
-		Retryable:         e.Retryable,
-		HTTPStatus:        e.HTTPStatus,
-		RetryAfterSeconds: e.RetryAfterSeconds,
-	}
-}
-
 type lifecycleRequest struct {
 	ConfigYAML    []byte `json:"config_yaml"`
 	SchemaVersion uint32 `json:"schema_version"`
@@ -86,25 +27,8 @@ type lifecycleRequest struct {
 
 type registration struct {
 	SchemaVersion uint32                 `json:"schema_version"`
-	Metadata      metadata               `json:"metadata"`
+	Metadata      pluginapi.Metadata     `json:"metadata"`
 	Capabilities  registrationCapability `json:"capabilities"`
-}
-
-type metadata struct {
-	Name             string
-	Version          string
-	Author           string
-	GitHubRepository string
-	Logo             string
-	ConfigFields     []configField
-}
-
-type configField struct {
-	Name        string
-	Type        string
-	Default     any
-	EnumValues  []string
-	Description string
 }
 
 type registrationCapability struct {
@@ -123,353 +47,9 @@ type registrationCapability struct {
 	AuthProvider              bool     `json:"auth_provider"`
 }
 
-type identifierResponse struct {
-	Identifier string `json:"identifier"`
-}
-
-type modelRegistrationResponse struct {
-	Provider string      `json:"Provider"`
-	Models   []agy.Model `json:"Models"`
-}
-
-type modelResponse struct {
-	Provider string      `json:"Provider"`
-	Models   []agy.Model `json:"Models"`
-}
-
-type authModelRequest struct {
-	AuthID       string
-	AuthProvider string
-	Metadata     map[string]any
-	Host         hostConfigSummary
-}
-
-// modelRouteRequest is the subset of pluginapi.ModelRouteRequest the router needs.
-type modelRouteRequest struct {
-	RequestedModel     string
-	AvailableProviders []string
-	Headers            http.Header
-	Body               []byte
-	Metadata           map[string]any
-}
-
-type modelRouteResponse struct {
-	Handled    bool
-	TargetKind string
-	Target     string `json:",omitempty"`
-	Reason     string
-}
-
-type executorHTTPResponse struct {
-	StatusCode int
-	Headers    http.Header
-	Body       []byte
-}
-
-type streamEmitRequest struct {
-	StreamID          string                 `json:"stream_id"`
-	Payload           []byte                 `json:"payload,omitempty"`
-	Error             string                 `json:"error,omitempty"`
-	UsageMeasurements []agy.UsageMeasurement `json:"usage_measurements,omitempty"`
-}
-
-type streamCloseRequest struct {
-	UsageMeasurements []agy.UsageMeasurement `json:"usage_measurements,omitempty"`
-	StreamID          string                 `json:"stream_id"`
-	Error             string                 `json:"error,omitempty"`
-	// ErrorDetail keeps the HTTP status, code and retry-after that Error alone cannot carry.
-	// Hosts that predate it fall back to Error.
-	ErrorDetail *envelopeError `json:"error_detail,omitempty"`
-}
-
-// Dispatch preserves the ABI distinction between a null method and an unknown method.
-func Dispatch(method *string, request []byte, host HostCall) ([]byte, bool) {
-	if method == nil {
-		return mustErrorEnvelope(&agy.Error{Code: "invalid_method", Message: "method is required", HTTPStatus: 400}), false
-	}
-	raw, err := handleMethod(*method, request, host)
-	if err != nil {
-		return mustErrorEnvelope(agy.AsError(err)), false
-	}
-	return raw, true
-}
-
-func handleMethod(method string, request []byte, host HostCall) ([]byte, error) {
-	switch method {
-	case methodPluginRegister, methodPluginReconfigure:
-		var req lifecycleRequest
-		if len(request) > 0 {
-			if err := json.Unmarshal(request, &req); err != nil {
-				return nil, agy.NewError("invalid_config", "could not decode plugin configuration: "+err.Error(), 400)
-			}
-		}
-		cfg, err := agy.ParseConfig(req.ConfigYAML)
-		if err != nil {
-			return nil, agy.NewError("invalid_config", err.Error(), 400)
-		}
-		agy.SetConfig(cfg)
-		accountsDir, _ := accountsDirFor(cfg)
-		agy.ConfigureAccountDirs(req.ConfigYAML, accountsDir)
-		ensureAuthFile(req.ConfigYAML, cfg)
-		return okEnvelope(pluginRegistration())
-
-	case methodModelRegister:
-		return okEnvelope(modelRegistrationResponse{Provider: agy.ProviderID, Models: agy.CachedModels(agy.CurrentConfig())})
-
-	case methodModelStatic:
-		var req struct{ Host hostConfigSummary }
-		if len(request) > 0 {
-			if err := json.Unmarshal(request, &req); err != nil {
-				return nil, agy.NewError("invalid_request", "could not decode static model request", 400)
-			}
-		}
-		req.Host.syncProxy()
-		return okEnvelope(modelResponse{Provider: agy.ProviderID, Models: agy.CachedModels(agy.CurrentConfig())})
-
-	case methodModelForAuth:
-		var req authModelRequest
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode auth model request: "+err.Error(), 400)
-		}
-		agy.RememberAuthDir(req.Host.AuthDir)
-		req.Host.syncProxy()
-		models, err := agy.ModelsForAccount(req.Metadata)
-		if err != nil {
-			return nil, err
-		}
-		return okEnvelope(modelResponse{Provider: agy.ProviderID, Models: models})
-
-	case methodModelRoute:
-		return okEnvelope(modelRouteResponse{})
-
-	case methodSchedulerPick:
-		var req schedulerRequest
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode scheduler request: "+err.Error(), 400)
-		}
-		pick, err := pickConversationAccount(req)
-		if err != nil {
-			return nil, err
-		}
-		return okEnvelope(pick)
-
-	case methodInterceptBefore:
-		var req struct {
-			Model   string
-			Headers http.Header
-			Body    []byte
-		}
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode interceptor request: "+err.Error(), 400)
-		}
-		var resp struct {
-			Headers      http.Header `json:",omitempty"`
-			ClearHeaders []string    `json:",omitempty"`
-		}
-		resp.Headers = conversationRoutingHeaders(req.Model, req.Body)
-		// The scheduling hint is derived from the request, never from a client header.
-		if req.Headers.Get(mcpNewHeader) != "" && resp.Headers.Get(mcpNewHeader) == "" {
-			resp.ClearHeaders = []string{mcpNewHeader}
-		}
-		return okEnvelope(resp)
-
-	case methodInterceptAfter:
-		return okEnvelope(struct{}{})
-
-	case methodExecutorIdentifier:
-		return okEnvelope(identifierResponse{Identifier: agy.ProviderID})
-
-	case methodExecutorExecute:
-		var req agy.Request
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode executor request: "+err.Error(), 400)
-		}
-		resp, err := agy.Execute(req)
-		if err != nil {
-			return nil, err
-		}
-		return okEnvelope(resp)
-
-	case methodExecutorExecuteStream:
-		var req agy.Request
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode streaming executor request: "+err.Error(), 400)
-		}
-		resp, err := agy.StartStream(req, agy.StreamOutput{
-			Emit: host.emitChunk, EmitWithUsage: host.emitWithUsage,
-			Close: host.closeStream, CloseWithUsage: host.closeWithUsage,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return okEnvelope(resp)
-
-	case methodExecutorCountTokens:
-		var req agy.Request
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode count-tokens request: "+err.Error(), 400)
-		}
-		estimated, err := agy.CountTokens(req)
-		if err != nil {
-			return nil, err
-		}
-		payload, _ := json.Marshal(map[string]int{"total_tokens": estimated})
-		return okEnvelope(agy.Response{Payload: payload, Headers: http.Header{"Content-Type": []string{"application/json"}}})
-
-	case methodExecutorHTTPRequest:
-		body, _ := json.Marshal(map[string]any{
-			"error": map[string]string{
-				"message": "raw executor HTTP bridging is not supported by cpa-agy-relay",
-				"type":    "unsupported_operation",
-			},
-		})
-		return okEnvelope(executorHTTPResponse{
-			StatusCode: http.StatusNotImplemented,
-			Headers:    http.Header{"Content-Type": []string{"application/json"}},
-			Body:       body,
-		})
-
-	case methodManagementRegister:
-		return okEnvelope(managementRegistrationResponse{
-			Routes: []managementRoute{{
-				Method:      http.MethodGet,
-				Path:        limitsManagementPath,
-				Description: "Antigravity usage limits (weekly and 5-hour quota per model group). Add ?refresh=1 to bypass the cache.",
-			}, {
-				Method:      http.MethodGet,
-				Path:        accountsManagementPath,
-				Description: "Antigravity accounts with their usage limits. Add ?refresh=1 to bypass the limits cache.",
-			}, {
-				Method:      http.MethodGet,
-				Path:        proxyManagementPath,
-				Description: "Current AgyRelay proxy settings without credentials.",
-			}, {
-				Method:      http.MethodGet,
-				Path:        runtimeManagementPath,
-				Description: "Local CLI version, installation source, mount and operation status.",
-			}, {
-				Method:      http.MethodPost,
-				Path:        runtimeManagementPath,
-				Description: "Check, install, update, reinstall or roll back the official CLI.",
-			}},
-			Resources: []resourceRoute{{
-				Path:        accountsResourcePath,
-				Menu:        "AgyRelay accounts",
-				Description: "Add, disable and remove Antigravity CLI accounts and see their usage limits.",
-			}},
-		})
-
-	case methodManagementHandle:
-		var req managementRequest
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode management request: "+err.Error(), 400)
-		}
-		return okEnvelope(handleManagement(req))
-
-	case methodQuotaIdentifier:
-		return okEnvelope(identifierResponse{Identifier: agy.ProviderID})
-
-	case methodQuotaDescribe:
-		return okEnvelope(quotaDescribeResponse{SupportedProviders: []string{agy.ProviderID}, DisplayName: pluginDisplayName})
-
-	case methodQuotaFetch:
-		var req quotaFetchRequest
-		if len(request) > 0 {
-			if err := json.Unmarshal(request, &req); err != nil {
-				return nil, agy.NewError("invalid_request", "could not decode quota fetch request: "+err.Error(), 400)
-			}
-		}
-		req.Host.syncProxy()
-		cfg, err := agy.WithAccount(agy.CurrentConfig(), req.Metadata)
-		if err != nil {
-			return nil, err
-		}
-		if !cfg.LimitsTracking {
-			return nil, agy.NewError("limits_tracking_disabled", "limits tracking is disabled in the cpa-agy-relay configuration", http.StatusServiceUnavailable)
-		}
-		// CPA sends the same RPC for a manual refresh and a page load, and its
-		// quota cards have no way to label historical values as stale.
-		limits, _, err := agy.CurrentLimits(cfg, true)
-		if err != nil {
-			return nil, err
-		}
-		quota := quotaFetchFromLimits(limits)
-		if quota == nil {
-			return nil, agy.NewError("agy_quota_unavailable", "Antigravity usage limits are unavailable", http.StatusBadGateway)
-		}
-		return okEnvelope(quota)
-
-	case methodAuthIdentifier:
-		return okEnvelope(identifierResponse{Identifier: agy.ProviderID})
-
-	case methodAuthParse:
-		var req authParseRequest
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode auth parse request: "+err.Error(), 400)
-		}
-		agy.RememberAuthDir(req.Host.AuthDir)
-		agy.ReconcileAccounts()
-		return okEnvelope(parseAgyAuth(req))
-
-	case methodAuthLoginStart:
-		var req authLoginStartRequest
-		if len(request) > 0 {
-			if err := json.Unmarshal(request, &req); err != nil {
-				return nil, agy.NewError("invalid_request", "could not decode login start request: "+err.Error(), 400)
-			}
-		}
-		agy.RememberAuthDir(req.Host.AuthDir)
-		cfg := agy.CurrentConfig()
-		if req.Host.ProxyURL != nil {
-			cfg = cfg.WithLoginProxy(*req.Host.ProxyURL)
-		}
-		resp, err := startAgyLogin(cfg)
-		if err != nil {
-			if agy.AsError(err).Code == agy.CodeRequestScoped {
-				return nil, err
-			}
-			return nil, agy.NewError("agy_login_failed", err.Error(), http.StatusBadGateway)
-		}
-		return okEnvelope(resp)
-
-	case methodAuthLoginPoll:
-		var req authLoginPollRequest
-		if err := json.Unmarshal(request, &req); err != nil {
-			return nil, agy.NewError("invalid_request", "could not decode login poll request: "+err.Error(), 400)
-		}
-		agy.RememberAuthDir(req.Host.AuthDir)
-		return okEnvelope(pollAgyLogin(req.State, agy.AuthDir()))
-
-	case methodAuthRefresh:
-		var req authRefreshRequest
-		if len(request) > 0 {
-			if err := json.Unmarshal(request, &req); err != nil {
-				return nil, agy.NewError("invalid_request", "could not decode auth refresh request: "+err.Error(), 400)
-			}
-		}
-		return okEnvelope(refreshAgyAuth(req))
-
-	case methodQuotaReset:
-		return okEnvelope(quotaResetResponse{Success: false, Message: "Antigravity quota cannot be reset by the plugin; it refreshes on the schedule reported by agy"})
-
-	case methodPluginQuiesce:
-		// CLIProxyAPI is replacing this instance (hot reload): release the resident agy processes
-		// once in-flight turns finish, or they outlive the retired library.
-		agy.Drain(10 * time.Minute)
-		return okEnvelope(struct{}{})
-
-	case methodPluginShutdown:
-		agy.Retire()
-		return okEnvelope(struct{}{})
-
-	default:
-		return nil, agy.NewError("unknown_method", fmt.Sprintf("unknown plugin method %q", method), 404)
-	}
-}
-
-func pluginConfigFields() []configField {
+func pluginConfigFields() []pluginapi.ConfigField {
 	defaults := agy.DefaultConfig()
-	fields := []configField{
+	fields := []pluginapi.ConfigField{
 		{
 			Name: "binary_path", Type: "string", Default: defaults.BinaryPath,
 			Description: "Path or command name for the official Antigravity CLI. Keep agy to allow installation from the accounts page when no system CLI is found.",
@@ -600,7 +180,7 @@ func pluginConfigFields() []configField {
 func pluginRegistration() registration {
 	return registration{
 		SchemaVersion: schemaVersion,
-		Metadata: metadata{
+		Metadata: pluginapi.Metadata{
 			Name:             pluginDisplayName,
 			Logo:             logoDataURL,
 			Version:          agy.Version,
@@ -624,19 +204,6 @@ func pluginRegistration() registration {
 			AuthProvider:              true,
 		},
 	}
-}
-
-func okEnvelope(v any) ([]byte, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(envelope{OK: true, Result: raw})
-}
-
-func mustErrorEnvelope(pe *agy.Error) []byte {
-	raw, _ := json.Marshal(envelope{OK: false, Error: errorDetail(pe)})
-	return raw
 }
 
 // Shutdown handles the native library shutdown callback.

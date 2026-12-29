@@ -213,14 +213,17 @@ func (m *runtimeManager) start(action string, src cliinstall.Source) error {
 	return nil
 }
 
-func (m *runtimeManager) stop() {
+func (m *runtimeManager) cancelPending() <-chan struct{} {
 	m.Lock()
-	done := m.done
-	if done != nil {
+	defer m.Unlock()
+	if m.done != nil {
 		m.cancel()
 	}
-	m.Unlock()
-	if done != nil {
+	return m.done
+}
+
+func (m *runtimeManager) stop() {
+	if done := m.cancelPending(); done != nil {
 		<-done
 	}
 }

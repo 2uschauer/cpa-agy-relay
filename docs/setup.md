@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Reference](reference.md) · [简体中文](setup.zh-CN.md)
 
-Use CPA v8.1.29 or later with dynamic plugin support. Earlier versions lack the v8 routes used by the accounts page. The Linux `no-plugin` build cannot load AgyRelay. For containers, set up [Docker storage](#docker) first. The accounts page can install the [official Antigravity CLI](https://antigravity.google/product/antigravity-cli) on AMD64 and ARM64 Linux with glibc and on macOS. The screenshots show the Chinese interface.
+Use CPA v8.1.29 or later with dynamic plugin support. CPA v8.1.28 omits the plugin generation required by the page. The Linux `no-plugin` build cannot load AgyRelay. For containers, set up [Docker storage](#docker) first. The accounts page can install the [official Antigravity CLI](https://antigravity.google/product/antigravity-cli) on AMD64 and ARM64 Linux with glibc and on macOS. The screenshots show the Chinese interface.
 
 ## 1. Install the plugin
 
@@ -83,13 +83,15 @@ plugins:
 
 ## Build from source
 
-Install Go 1.23 or later, Make and a C compiler. The following commands build for the current platform and write a ZIP and its SHA-256 checksum to `dist/`.
+Install Go 1.26.10 or later, Make and a C compiler. The following commands build for the current platform and write a ZIP and its SHA-256 checksum to `dist/`.
 
 ```sh
 git clone https://github.com/longafterx/cpa-agy-relay.git
 cd cpa-agy-relay
 make package
 ```
+
+The default `make package` builds one library with both native entry points. To prepare a standalone v1 rollback package, run `make package ABI=v1` from the same source. Its ZIP ends in `_v1.zip` and is written to `dist/v1/` with its own SHA-256 file. Both archives contain the same library name. Keep the backup outside the plugin directory. See [plugin ABI and rollback](reference.md#plugin-abi-and-rollback).
 
 To build a specific version, check out its tag and pass the version number without the leading `v`. For example, run `git switch --detach v0.12.0` followed by `make package VERSION=0.12.0`.
 

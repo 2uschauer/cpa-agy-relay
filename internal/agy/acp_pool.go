@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/longafterx/cpa-agy-relay/internal/process"
@@ -18,50 +17,6 @@ const (
 	acpInitTimeout     = 30 * time.Second
 	acpStderrTailBytes = 4096
 )
-
-var acpQuiesceState = struct {
-	sync.Mutex
-	draining bool
-	inFlight int64
-}{}
-
-func beginACPWork() error {
-	acpQuiesceState.Lock()
-	defer acpQuiesceState.Unlock()
-	if acpQuiesceState.draining {
-		return newRetryableError("plugin_quiescing", "cpa-agy-relay plugin is shutting down", http.StatusServiceUnavailable)
-	}
-	acpQuiesceState.inFlight++
-	return nil
-}
-
-func endACPWork() {
-	acpQuiesceState.Lock()
-	if acpQuiesceState.inFlight > 0 {
-		acpQuiesceState.inFlight--
-	}
-	acpQuiesceState.Unlock()
-}
-
-func resetACPQuiesceForTest() {
-	acpQuiesceState.Lock()
-	acpQuiesceState.draining = false
-	acpQuiesceState.inFlight = 0
-	acpQuiesceState.Unlock()
-	acpPool.Lock()
-	acpPool.retired = false
-	acpPool.Unlock()
-}
-
-func retireAllACP() {
-	acpQuiesceState.Lock()
-	acpQuiesceState.draining = true
-	acpQuiesceState.Unlock()
-	acpPool.Lock()
-	acpPool.retired = true
-	acpPool.Unlock()
-	closeAllACP()
-}
 
 func startACP(parent context.Context, cfg Config, resident *acpResident) (*acpClient, error) {
 	if err := parent.Err(); err != nil {
@@ -173,25 +128,4 @@ func startACP(parent context.Context, cfg Config, resident *acpResident) (*acpCl
 		}
 	}
 	return c, nil
-}
-
-func Drain(limit time.Duration) {
-	acpQuiesceState.Lock()
-	acpQuiesceState.draining = true
-	acpQuiesceState.Unlock()
-	runtimeOps.stop()
-
-	safeGo("drainACP", func() {
-		deadline := time.Now().Add(limit)
-		for time.Now().Before(deadline) {
-			acpQuiesceState.Lock()
-			inFlight := acpQuiesceState.inFlight
-			acpQuiesceState.Unlock()
-			if inFlight <= 0 {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		retireAllACP()
-	})
 }

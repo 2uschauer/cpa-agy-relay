@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 )
 
 func signInAccount(t *testing.T, home, email string) {
@@ -137,7 +138,7 @@ func TestQuotaFetchUsesAccountHome(t *testing.T) {
 	t.Setenv("CPA_TEST_USAGE_HOME_LOG", logPath)
 
 	req, _ := json.Marshal(map[string]any{"auth_index": "abc", "metadata": map[string]any{"type": "agy-relay", "home": home}})
-	if _, err := handleMethod(methodQuotaFetch, req, nil); err != nil {
+	if _, err := handleMethod(pluginabi.MethodQuotaFetch, req, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(logPath)

@@ -19,9 +19,10 @@ Edit `internal/toolcall/` for tool-call parsing and name matching. Edit `interna
 
 Requirements:
 
-- Go 1.23+
+- Go 1.26.10+
 - a working C toolchain for `c-shared` builds
-- Python 3 for the ABI smoke test
+- Python 3 for the native smoke tests on Linux and macOS
+- Node.js for the accounts page tests
 
 Run:
 
@@ -29,7 +30,13 @@ Run:
 make fmt
 make test
 make smoke
+make smoke ABI=v1
+node --test scripts/accounts_page_test.mjs
 ```
+
+The default `ABI=dual` build exports `cliproxy_plugin_init` and `cliproxy_plugin_init_v2`. Keep business logic in the shared dispatcher, use the public CPA SDK at the protocol boundary, and keep registration at the highest schema AgyRelay implements (currently 6). Only owned request data and the stream's host client can outlive an ABI v2 call. `make check-abi` checks the export table without loading the library. Use `ABI=v1` for the fallback build, which excludes the v2 entry point.
+
+On Intel macOS, the Go host and a Go shared library use the same fixed thread-local slot. Keep both directions of the native bridge in `bridge_darwin_amd64.c` isolated. A Python-only smoke test cannot detect a collision between Go runtimes. The Intel CI build runs the Go SDK host under Rosetta on Apple Silicon.
 
 Tests must not require a real Antigravity account. Keep unit and ABI tests deterministic and offline.
 
@@ -54,6 +61,8 @@ Do not commit generated `.so`, `.dylib`, `.dll`, or `.h` build outputs.
 Pushing a version tag such as `v0.1.0` publishes the platform ZIPs and `checksums.txt` to GitHub Releases. The Release workflow generates bilingual highlights from commits, changelog additions, and the diff since the previous reachable version tag. The first release uses the tagged history. GitHub displays the highlights above its generated PR and contributor notes.
 
 打 tag 后，Release 页面会先展示中文和英文的主要改动，再展示 GitHub 生成的 PR 和贡献者记录。GitHub runner 在本机用 llama.cpp 运行 Qwen3-4B-Instruct-2507 生成摘要。首次运行下载约 2.5 GB 模型权重，后续可复用 Actions 缓存，无需模型 API 密钥。
+
+The release workflow stores each standalone v1 package in a separate `fallback-v1-<os>-<arch>` Actions artifact. Only the dual packages go to the public release so the store has one archive per platform.
 
 CPA reads the plugin version from the latest GitHub Release. When listing metadata such as the logo or description changes, run `python3 scripts/prepare_store_listing.py /path/to/registry.json` against a checkout of the store and submit the resulting diff to the [official CPA registry](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store).
 

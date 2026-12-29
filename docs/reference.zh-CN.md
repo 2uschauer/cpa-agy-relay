@@ -183,6 +183,22 @@ plugins:
 | `conv_debug_file` | 空 | 记录 ACP 会话指纹查找与保存过程的 JSONL 文件路径。日志含消息片段，建议只在短时排障时开启。 |
 | `accounts_dir` | 空 | 每个账号各占一个子目录。优先使用显式设置。否则新账号写入 `data_dir/accounts`，未设置数据目录的原生部署使用 `~/.agy-relay-accounts`。请放在 CPA 的 `auth-dir` 之外。详见[多账号管理](#多账号管理)。 |
 
+### 插件协议与回退
+
+默认动态库同时导出 `cliproxy_plugin_init` 和 `cliproxy_plugin_init_v2`。CPA 加载时选择入口。插件无需查询 CPA 版本，切换协议也无需迁移账号、修改代理设置或重新登录。
+
+| CPA | 双入口包使用的原生 ABI | 账号页 |
+|---|---|---|
+| v8.1.28 | v1 | 提示升级 CPA |
+| v8.1.29 | v1 | 使用 v8 管理接口 |
+| v8.1.30 起支持 v2 的加载器 | 优先 v2 | 使用同一套 v8 管理接口 |
+
+Windows 使用 v2 时建议将 CPA 升至 v8.1.31 或更高版本，以包含原生桥接修复。定制构建以实际加载器为准。账号页的 CLI 信息会显示当前 ABI。受保护的 `GET runtime` 返回 `plugin_abi` 和 `plugin_schema`，两个入口都注册 Schema 6。管理接口版本独立于原生 ABI。
+
+支持 v2 的 CPA 仅在找不到 v2 入口时查找 v1。v2 初始化或注册失败时，本次加载失败。插件不会切换协议重放登录、模型请求或工具调用。热替换失败后，CPA 可以重新配置仍在内存的原实例以恢复服务。请移走失败的候选文件，避免下一次加载再次选中它。
+
+**回退到纯 v1**　先停止分配新请求并等在途对话结束。核验[备用包](setup.zh-CN.md#从源码构建)的 SHA-256，停止该 CPA 节点，用同平台纯 v1 动态库替换当前文件。保留配置、`auth-dir` 和 `/agy-relay`。不要将两份同 ID 的库长期放在扫描目录。重启 CPA 后刷新账号页，确认显示 `ABI v1 · Schema 6`，再验证一条普通请求和一次流式续聊。同路径覆盖文件后，仅保存插件设置可能仍在使用内存中的旧库。
+
 ### CPA v8 管理接口
 
 账号页需要 **CPA v8.1.29 或更高版本**。页面先通过 `GET /v8/management/plugins` 查找 `cpa-agy-relay`，再请求 `/v8/management/plugin-routes/cpa-agy-relay/agy-relay/` 下的接口。每次调用都将 `runtime_generation` 放入 `X-CPA-Plugin-Generation` 请求头。如果 CPA 返回了 `artifact_sha256`，页面还会携带 `X-CPA-Plugin-SHA256`。CPA 在调用插件前会校验这些信息。
@@ -480,16 +496,17 @@ AgyRelay 通过官方 CLI 的 ACP 接口发送请求。Google 登录、账号会
 
 ## 开发与测试
 
-源码构建需要 Go 1.23 或更高版本、Make 和 C 编译器。用 `make package` 可以在 `dist/` 下生成 ZIP 安装包和 SHA-256 校验文件。发布工作流覆盖 Linux、macOS、Windows 的 amd64 和 arm64，账号页已在 Linux ARM64 上通过 CPA v8.1.29 和 v8.1.39 测试。
+源码构建需要 Go 1.26.10 或更高版本、Make 和 C 编译器。用 `make package` 可以在 `dist/` 下生成 ZIP 安装包和 SHA-256 校验文件。发布工作流覆盖 Linux、macOS、Windows 的 amd64 和 arm64，账号页已在 Linux ARM64 上通过 CPA v8.1.29 和 v8.1.39 测试。
 
-构建插件时，Go 会下载锁定版本的 JSON Schema 校验库。在仓库根目录运行以下命令即可验证本地构建。
+构建插件时，Go 会下载锁定版本的 CLIProxyAPI 官方 SDK（v8.1.39）、Protobuf 和 JSON Schema 校验库等依赖。在仓库根目录运行以下命令即可验证本地构建。
 
 ```bash
 make test
 make smoke
+make smoke ABI=v1
 ```
 
-`make test` 运行 Go 测试，包括 MCP 中继和跨两次客户端请求的工具调用往返。`make smoke` 构建动态库并检查 CPA 插件 ABI。要单独验证账号页及其语言切换，可运行 `node --test scripts/accounts_page_test.mjs`。
+`make test` 运行 Go 测试，包括 MCP 中继和跨两次客户端请求的工具调用往返。在 Linux 和 macOS 上，`make smoke` 分进程加载同一动态库的两个入口，`make smoke ABI=v1` 验证仅有旧入口的备用包。要单独验证账号页及其语言切换，可运行 `node --test scripts/accounts_page_test.mjs`。
 
 ## 贡献
 

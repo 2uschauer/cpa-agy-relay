@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.23.x"
+          go-version-file: go.mod
           cache: false
       - name: Format check
         run: |
@@ -32,7 +32,9 @@ jobs:
             exit 1
           fi
       - name: Vet
-        run: CGO_ENABLED=1 go vet ./...
+        run: |
+          CGO_ENABLED=1 go vet ./...
+          CGO_ENABLED=1 go vet -tags agy_v1_only ./...
 
   test:
     name: Test (${{ matrix.os }})
@@ -45,12 +47,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.23.x"
+          go-version-file: go.mod
           cache: false
       - name: Unit tests
         run: make test
       - name: ABI smoke test
         run: make smoke VERSION=0.0.0-ci
+      - name: Standalone v1 fallback
+        run: make smoke ABI=v1 VERSION=0.0.0-ci
       - name: Account management page
         run: node --test scripts/accounts_page_test.mjs
 
@@ -84,7 +88,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.23.x"
+          go-version-file: go.mod
           cache: false
       - name: Install cross-compiler
         if: matrix.extra_apt != ''
@@ -101,4 +105,10 @@ jobs:
           if [ -n "${{ matrix.cc }}" ]; then
             export CC="${{ matrix.cc }}"
           fi
-          make build GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}
+          make check-abi GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}
+          make check-abi ABI=v1 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}
+      - name: Load Intel macOS plugin from a Go host
+        if: matrix.goos == 'darwin' && matrix.goarch == 'amd64'
+        run: |
+          CGO_ENABLED=1 GOARCH=amd64 go build -o "$RUNNER_TEMP/abi-v2-smoke" ./scripts/abi-v2-smoke
+          "$RUNNER_TEMP/abi-v2-smoke" ./cpa-agy-relay.dylib

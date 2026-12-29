@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 )
 
 // fakeAgyLogin mimics agy's sign-in screen: pick a login method, open $BROWSER, read the code.
@@ -228,7 +229,7 @@ func TestAccountsManagementRoutes(t *testing.T) {
 	checked := report.Accounts[0].FetchedAt
 	t.Setenv("CPA_TEST_USAGE_ERROR", "loadCodeAssist: EOF")
 	quotaReq, _ := json.Marshal(quotaFetchRequest{Metadata: map[string]any{"home": home}})
-	if _, err := handleMethod(methodQuotaFetch, quotaReq, nil); err == nil {
+	if _, err := handleMethod(pluginabi.MethodQuotaFetch, quotaReq, nil); err == nil {
 		t.Fatal("quota.fetch reused the account card's cached success")
 	}
 	accounts := accountsFromRoute(t)
@@ -282,7 +283,7 @@ func TestAccountsRouteUsesHostAuthDir(t *testing.T) {
 	_ = os.MkdirAll(defaultDir, 0o700)
 	_ = os.WriteFile(filepath.Join(defaultDir, "agy-relay-a.json"), []byte(`{"type":"agy-relay","email":"a@example.com"}`), 0o600)
 	reg, _ := json.Marshal(lifecycleRequest{ConfigYAML: []byte("enabled: true\n"), SchemaVersion: schemaVersion})
-	if _, err := handleMethod(methodPluginRegister, reg, nil); err != nil {
+	if _, err := handleMethod(pluginabi.MethodPluginRegister, reg, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := accountsFromRoute(t); len(got) != 1 || got[0].Email != "a@example.com" {
@@ -292,7 +293,7 @@ func TestAccountsRouteUsesHostAuthDir(t *testing.T) {
 	hostDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(hostDir, "agy-relay-b.json"), []byte(`{"type":"agy-relay","email":"b@example.com"}`), 0o600)
 	parse, _ := json.Marshal(map[string]any{"FileName": "agy-relay-b.json", "RawJSON": []byte(`{"type":"agy-relay"}`), "Host": map[string]any{"AuthDir": hostDir}})
-	if _, err := handleMethod(methodAuthParse, parse, nil); err != nil {
+	if _, err := handleMethod(pluginabi.MethodAuthParse, parse, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := accountsFromRoute(t); len(got) != 1 || got[0].Email != "b@example.com" {

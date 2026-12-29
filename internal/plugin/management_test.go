@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 )
 
 func TestHandleManagementLimits(t *testing.T) {
@@ -119,14 +120,14 @@ func fixtureLimits(t *testing.T) agy.Limits {
 
 func TestQuotaFetchDoesNotReportCachedSuccessOnFailure(t *testing.T) {
 	setupUsage(t)
-	method := methodQuotaFetch
+	method := pluginabi.MethodQuotaFetch
 	req := []byte(`{"provider":"agy-relay"}`)
 	if _, ok := Dispatch(&method, req, nil); !ok {
 		t.Fatal("initial quota fetch failed")
 	}
 	t.Setenv("CPA_TEST_USAGE_ERROR", "Eligibility check failed: loadCodeAssist EOF")
 	raw, ok := Dispatch(&method, req, nil)
-	var response envelope
+	var response pluginabi.Envelope
 	if err := json.Unmarshal(raw, &response); err != nil {
 		t.Fatal(err)
 	}

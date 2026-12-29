@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/longafterx/cpa-agy-relay/internal/agy"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 var limitsManagementPath = "/" + agy.ProviderID + "/limits"
@@ -34,6 +35,7 @@ type managementRoute struct {
 }
 
 type managementRequest struct {
+	abi     uint32 // Set by the native entry point, never decoded from HTTP input.
 	Method  string
 	Path    string
 	Headers http.Header
@@ -41,11 +43,7 @@ type managementRequest struct {
 	Body    []byte
 }
 
-type managementResponse struct {
-	StatusCode int
-	Headers    http.Header
-	Body       []byte
-}
+type managementResponse = pluginapi.ManagementResponse
 
 type limitsReport struct {
 	Provider    string           `json:"provider"`
@@ -81,7 +79,11 @@ func handleManagement(req managementRequest) managementResponse {
 
 	switch path {
 	case runtimeManagementPath:
-		return jsonManagementResponse(http.StatusOK, agy.Runtime())
+		return jsonManagementResponse(http.StatusOK, struct {
+			agy.RuntimeStatus
+			PluginABI    uint32 `json:"plugin_abi"`
+			PluginSchema uint32 `json:"plugin_schema"`
+		}{agy.Runtime(), req.abi, schemaVersion})
 	case proxyManagementPath:
 		return jsonManagementResponse(http.StatusOK, agy.CurrentConfig().ProxyStatus())
 	case limitsManagementPath:
@@ -153,49 +155,21 @@ func jsonManagementResponse(status int, body any) managementResponse {
 	}
 }
 
-// Quota provider wire types (CLIProxyAPI's pluginapi.Quota* structs).
-type quotaDescribeResponse struct {
-	SupportedProviders []string `json:"supported_providers,omitempty"`
-	DisplayName        string   `json:"display_name,omitempty"`
-	SupportsReset      bool     `json:"supports_reset,omitempty"`
-}
-
 // quotaFetchRequest is the subset of pluginapi.QuotaFetchRequest needed to pick the account.
 type quotaFetchRequest struct {
 	Host     hostConfigSummary `json:"host"`
 	Metadata map[string]any    `json:"metadata,omitempty"`
 }
 
-type quotaFetchResponse struct {
-	Groups []quotaGroup `json:"groups,omitempty"`
-}
-
-type quotaGroup struct {
-	DisplayName string        `json:"displayName,omitempty"`
-	Buckets     []quotaBucket `json:"buckets,omitempty"`
-}
-
-type quotaBucket struct {
-	Window            string  `json:"window,omitempty"`
-	RemainingFraction float64 `json:"remainingFraction"`
-	ResetTime         string  `json:"resetTime,omitempty"`
-	Description       string  `json:"description,omitempty"`
-}
-
-type quotaResetResponse struct {
-	Success bool   `json:"success"`
-	Message string `json:"message,omitempty"`
-}
-
 // CPA requires a numeric fraction, so historical windows with an unknown
 // balance cannot be represented in a successful response.
-func quotaFetchFromLimits(limits *agy.Limits) *quotaFetchResponse {
+func quotaFetchFromLimits(limits *agy.Limits) *pluginapi.QuotaFetchResponse {
 	if limits == nil || len(limits.Groups) == 0 {
 		return nil
 	}
-	var out quotaFetchResponse
+	var out pluginapi.QuotaFetchResponse
 	for _, g := range limits.Groups {
-		group := quotaGroup{DisplayName: g.Name}
+		group := pluginapi.QuotaGroup{DisplayName: g.Name}
 		for _, b := range g.Buckets {
 			remaining := 1.0
 			if !b.Disabled {
@@ -204,7 +178,7 @@ func quotaFetchFromLimits(limits *agy.Limits) *quotaFetchResponse {
 				}
 				remaining = *b.RemainingFraction
 			}
-			group.Buckets = append(group.Buckets, quotaBucket{
+			group.Buckets = append(group.Buckets, pluginapi.QuotaBucket{
 				Window:            firstNonBlank(b.Window, b.ID),
 				RemainingFraction: remaining,
 				ResetTime:         b.ResetTime,

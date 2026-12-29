@@ -5,19 +5,29 @@ VERSION ?= 0.1.0-dev
 DIST ?= dist
 GOOS ?= $(shell go env GOHOSTOS)
 GOARCH ?= $(shell go env GOHOSTARCH)
+ABI ?= dual
+TAGS := mcp_embed
+ifeq ($(ABI),v1)
+  TAGS := $(TAGS),agy_v1_only
+  FALLBACK := v1/
+else ifneq ($(ABI),dual)
+  $(error ABI must be dual or v1)
+endif
+
 EXT := so
 ifeq ($(GOOS),darwin)
   EXT := dylib
 else ifeq ($(GOOS),windows)
   EXT := dll
 endif
-LIBRARY := $(BINARY).$(EXT)
-ARCHIVE := $(DIST)/$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH).zip
+LIBRARY := $(if $(FALLBACK),$(DIST)/$(FALLBACK))$(BINARY).$(EXT)
+ARCHIVE := $(DIST)/$(FALLBACK)$(BINARY)_$(VERSION)_$(GOOS)_$(GOARCH)$(if $(FALLBACK),_v1).zip
 
-.PHONY: build mcp-relay fmt test smoke clean package
+.PHONY: build mcp-relay fmt test smoke check-abi clean package
 
 build: mcp-relay
-	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -tags mcp_embed -trimpath -buildmode=c-shared \
+	mkdir -p $(dir $(LIBRARY))
+	CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -tags $(TAGS) -trimpath -buildmode=c-shared \
 		-ldflags="-s -w -X github.com/longafterx/cpa-agy-relay/internal/agy.Version=$(VERSION)" -o $(LIBRARY) ./$(PLUGIN_DIR)
 
 mcp-relay:
@@ -28,10 +38,16 @@ fmt:
 	gofmt -w cmd internal scripts
 
 test: mcp-relay
-	CGO_ENABLED=1 go test -tags mcp_embed -race ./...
+	CGO_ENABLED=1 go test -tags $(TAGS) -race ./...
 
 smoke: build
-	EXPECTED_PLUGIN_VERSION="$(VERSION)" python3 scripts/abi_smoke.py ./$(LIBRARY)
+	EXPECTED_PLUGIN_VERSION="$(VERSION)" EXPECTED_ABI="$(ABI)" python3 scripts/abi_smoke.py $(LIBRARY)
+ifeq ($(ABI),dual)
+	CGO_ENABLED=1 go run ./scripts/abi-v2-smoke $(abspath $(LIBRARY))
+endif
+
+check-abi: build
+	bash scripts/check_abi.sh $(LIBRARY) $(ABI)
 
 package: build
 	mkdir -p $(DIST)
